@@ -1,9 +1,6 @@
-import { Inter } from "next/font/google";
 import { NuqsAdapter } from "nuqs/adapters/next/app";
 import { Toaster } from "sonner";
 import "./globals.css";
-
-const inter = Inter({ subsets: ["latin"] });
 
 export default function RootLayout({
   children,
@@ -12,11 +9,11 @@ export default function RootLayout({
 }) {
   return (
     <html
-      lang="en"
+      lang="zh-CN"
       suppressHydrationWarning
     >
       <body
-        className={inter.className}
+        className="font-sans antialiased"
         suppressHydrationWarning
       >
         <NuqsAdapter>{children}</NuqsAdapter>

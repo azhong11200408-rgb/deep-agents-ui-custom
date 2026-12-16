@@ -68,7 +68,7 @@ export const FileViewDialog = React.memo<{
     },
     {
       onSuccess: () => setIsEditingMode(false),
-      onError: (error) => toast.error(`Failed to save file: ${error}`),
+      onError: (error) => toast.error(`文件保存失败：${error}`),
     }
   );
 
@@ -140,7 +140,7 @@ export const FileViewDialog = React.memo<{
     >
       <DialogContent className="flex h-[80vh] max-h-[80vh] min-w-[60vw] flex-col p-6">
         <DialogTitle className="sr-only">
-          {file?.path || "New File"}
+          {file?.path || "新建文件"}
         </DialogTitle>
         <div className="mb-4 flex items-center justify-between border-b border-border pb-4">
           <div className="flex min-w-0 items-center gap-2">
@@ -149,7 +149,7 @@ export const FileViewDialog = React.memo<{
               <Input
                 value={fileName}
                 onChange={(e) => setFileName(e.target.value)}
-                placeholder="Enter filename..."
+                placeholder="输入文件名..."
                 className="text-base font-medium"
                 aria-invalid={!fileNameIsValid}
               />
@@ -173,7 +173,7 @@ export const FileViewDialog = React.memo<{
                     size={16}
                     className="mr-1"
                   />
-                  Edit
+                  编辑
                 </Button>
                 <Button
                   onClick={handleCopy}
@@ -185,7 +185,7 @@ export const FileViewDialog = React.memo<{
                     size={16}
                     className="mr-1"
                   />
-                  Copy
+                  复制
                 </Button>
                 <Button
                   onClick={handleDownload}
@@ -197,7 +197,7 @@ export const FileViewDialog = React.memo<{
                     size={16}
                     className="mr-1"
                   />
-                  Download
+                  下载
                 </Button>
               </>
             )}
@@ -208,7 +208,7 @@ export const FileViewDialog = React.memo<{
             <Textarea
               value={fileContent}
               onChange={(e) => setFileContent(e.target.value)}
-              placeholder="Enter file content..."
+              placeholder="输入文件内容..."
               className="h-full min-h-[400px] resize-none font-mono text-sm"
             />
           ) : (
@@ -242,7 +242,7 @@ export const FileViewDialog = React.memo<{
                 ) : (
                   <div className="flex items-center justify-center p-12">
                     <p className="text-sm text-muted-foreground">
-                      File is empty
+                      文件为空
                     </p>
                   </div>
                 )}
@@ -261,7 +261,7 @@ export const FileViewDialog = React.memo<{
                 size={16}
                 className="mr-1"
               />
-              Cancel
+              取消
             </Button>
             <Button
               onClick={() => fileUpdate.trigger()}
@@ -284,7 +284,7 @@ export const FileViewDialog = React.memo<{
                   className="mr-1"
                 />
               )}
-              Save
+              保存
             </Button>
           </div>
         )}

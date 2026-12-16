@@ -88,12 +88,10 @@ export default {
         xs: "0 1px 2px 0 rgba(0, 0, 0, 0.05)",
       },
       backgroundColor: {
-        primary: "var(--bg-primary)",
+        // 注意：不要在这里覆盖 primary / secondary，否则 bg-primary 会变成
+        // var(--bg-primary)（未定义）→ 透明，按钮和进度条都会掉色
         "primary-hover": "var(--bg-primary_hover)",
-        secondary: "var(--bg-secondary)",
         "secondary-hover": "var(--bg-secondary_hover)",
-        tertiary: "var(--bg-tertiary)",
-        quaternary: "var(--bg-quaternary)",
 
         "brand-primary": "var(--bg-brand-primary)",
         "brand-primary-hover": "var(--bg-brand-primary_hover)",
@@ -111,11 +109,13 @@ export default {
         "warning-primary": "var(--bg-warning-primary)",
         "warning-secondary": "var(--bg-warning-secondary)",
         "warning-strong": "var(--bg-warning-strong)",
+        surface: "var(--color-surface)",
+        page: "var(--color-background)",
       },
       borderColor: {
-        primary: "var(--border-primary)",
-        secondary: "var(--border-secondary)",
-        tertiary: "var(--border-tertiary)",
+        // primary / secondary / tertiary 交给 colors 里的语义色，避免指向未定义变量
+        "border-light": "var(--color-border-light)",
+        light: "var(--color-border-light)",
         error: "var(--border-error)",
         "error-strong": "var(--border-error-strong)",
         brand: "var(--border-brand)",
@@ -132,6 +132,8 @@ export default {
       },
       textColor: {
         primary: "var(--text-primary)",
+        "primary-foreground": "hsl(var(--primary-foreground))",
+        "secondary-foreground": "hsl(var(--secondary-foreground))",
         secondary: "var(--text-secondary)",
         tertiary: "var(--text-tertiary)",
         quaternary: "var(--text-quaternary)",
@@ -188,6 +190,8 @@ export default {
         sidebar: {
           DEFAULT: "hsl(var(--sidebar))",
         },
+        success: "var(--color-success)",
+        warning: "var(--color-warning)",
         chart: {
           1: "hsl(var(--chart-1))",
           2: "hsl(var(--chart-2))",

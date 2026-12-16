@@ -1,6 +1,14 @@
 "use client";
 
-import React, { useMemo, useState, useCallback } from "react";
+import React, {
+  useMemo,
+  useState,
+  useCallback,
+  useEffect,
+  useRef,
+} from "react";
+import { toast } from "sonner";
+import { Check, ChevronDown, Copy } from "lucide-react";
 import { SubAgentIndicator } from "@/app/components/SubAgentIndicator";
 import { ToolCallBox } from "@/app/components/ToolCallBox";
 import { MarkdownContent } from "@/app/components/MarkdownContent";
@@ -17,6 +25,38 @@ import {
 } from "@/app/utils/utils";
 import { cn } from "@/lib/utils";
 
+const PRIMARY_TOOL_NAMES = new Set([
+  "generate_test_cases",
+  "answer_document_question",
+  "task",
+]);
+
+function getMessageTimestamp(message: Message): Date | null {
+  const additional = message.additional_kwargs as
+    | Record<string, unknown>
+    | undefined;
+  const metadata = message.response_metadata as
+    | Record<string, unknown>
+    | undefined;
+  const candidates = [
+    additional?.created_at,
+    additional?.timestamp,
+    metadata?.created_at,
+    metadata?.timestamp,
+  ];
+  for (const raw of candidates) {
+    if (typeof raw === "number" && Number.isFinite(raw)) {
+      const date = new Date(raw < 1e12 ? raw * 1000 : raw);
+      if (!Number.isNaN(date.getTime())) return date;
+    }
+    if (typeof raw === "string" && raw.trim()) {
+      const date = new Date(raw);
+      if (!Number.isNaN(date.getTime())) return date;
+    }
+  }
+  return null;
+}
+
 interface ChatMessageProps {
   message: Message;
   toolCalls: ToolCall[];
@@ -27,6 +67,8 @@ interface ChatMessageProps {
   stream?: any;
   onResumeInterrupt?: (value: any) => void;
   graphId?: string;
+  hasAnswerStarted?: boolean;
+  onOpenSuite?: (toolCallId: string) => void;
 }
 
 export const ChatMessage = React.memo<ChatMessageProps>(
@@ -40,11 +82,54 @@ export const ChatMessage = React.memo<ChatMessageProps>(
     stream,
     onResumeInterrupt,
     graphId,
+    hasAnswerStarted = false,
+    onOpenSuite,
   }) => {
     const isUser = message.type === "human";
     const messageContent = extractStringFromMessageContent(message);
     const hasContent = messageContent && messageContent.trim() !== "";
     const hasToolCalls = toolCalls.length > 0;
+    const timestampRef = useRef<Date>(
+      getMessageTimestamp(message) ?? new Date()
+    );
+    const formattedTime = useMemo(
+      () =>
+        timestampRef.current.toLocaleTimeString("zh-CN", {
+          hour: "2-digit",
+          minute: "2-digit",
+          hour12: false,
+        }),
+      []
+    );
+    const [copied, setCopied] = useState(false);
+    const copyTimerRef = useRef<number | null>(null);
+
+    useEffect(() => {
+      return () => {
+        if (copyTimerRef.current !== null) {
+          window.clearTimeout(copyTimerRef.current);
+        }
+      };
+    }, []);
+
+    const handleCopy = useCallback(async () => {
+      if (!messageContent) return;
+      try {
+        await navigator.clipboard.writeText(messageContent);
+        setCopied(true);
+        toast.success("已复制全文");
+        if (copyTimerRef.current !== null) {
+          window.clearTimeout(copyTimerRef.current);
+        }
+        copyTimerRef.current = window.setTimeout(() => {
+          setCopied(false);
+          copyTimerRef.current = null;
+        }, 1600);
+      } catch {
+        toast.error("复制失败，请手动复制");
+      }
+    }, [messageContent]);
+
     const subAgents = useMemo(() => {
       return toolCalls
         .filter((toolCall: ToolCall) => {
@@ -70,9 +155,20 @@ export const ChatMessage = React.memo<ChatMessageProps>(
         });
     }, [toolCalls]);
 
+    const primaryToolCalls = useMemo(
+      () => toolCalls.filter((toolCall) => PRIMARY_TOOL_NAMES.has(toolCall.name)),
+      [toolCalls]
+    );
+    const secondaryToolCalls = useMemo(
+      () =>
+        toolCalls.filter((toolCall) => !PRIMARY_TOOL_NAMES.has(toolCall.name)),
+      [toolCalls]
+    );
+
     const [expandedSubAgents, setExpandedSubAgents] = useState<
       Record<string, boolean>
     >({});
+    const [secondaryToolsExpanded, setSecondaryToolsExpanded] = useState(false);
     const isSubAgentExpanded = useCallback(
       (id: string) => expandedSubAgents[id] ?? true,
       [expandedSubAgents]
@@ -83,6 +179,30 @@ export const ChatMessage = React.memo<ChatMessageProps>(
         [id]: prev[id] === undefined ? false : !prev[id],
       }));
     }, []);
+
+    const renderToolCall = (toolCall: ToolCall) => {
+      if (toolCall.name === "task") return null;
+      const toolCallGenUiComponent = ui?.find(
+        (u) => u.metadata?.tool_call_id === toolCall.id
+      );
+      const actionRequest = actionRequestsMap?.get(toolCall.name);
+      const reviewConfig = reviewConfigsMap?.get(toolCall.name);
+      return (
+        <ToolCallBox
+          key={toolCall.id}
+          toolCall={toolCall}
+          uiComponent={toolCallGenUiComponent}
+          stream={stream}
+          graphId={graphId}
+          actionRequest={actionRequest}
+          reviewConfig={reviewConfig}
+          onResume={onResumeInterrupt}
+          isLoading={isLoading}
+          hasAnswerStarted={hasAnswerStarted}
+          onOpenSuite={onOpenSuite}
+        />
+      );
+    };
 
     return (
       <div
@@ -98,13 +218,32 @@ export const ChatMessage = React.memo<ChatMessageProps>(
           )}
         >
           {hasContent && (
-            <div className={cn("relative flex items-end gap-0")}>
+            <div
+              className={cn(
+                "relative flex flex-col",
+                isUser ? "items-end" : "w-full"
+              )}
+            >
+              {!isUser && (
+                <div className="mt-2 flex items-center justify-end gap-1.5 text-[11px] leading-4 text-muted-foreground">
+                  <span className="tabular-nums">{formattedTime}</span>
+                  <button
+                    type="button"
+                    onClick={handleCopy}
+                    className="inline-flex items-center gap-1 rounded px-1 py-0.5 transition-colors hover:bg-accent hover:text-foreground"
+                    aria-label="复制全文"
+                  >
+                    {copied ? <Check size={12} /> : <Copy size={12} />}
+                    <span>{copied ? "已复制" : "复制"}</span>
+                  </button>
+                </div>
+              )}
               <div
                 className={cn(
-                  "mt-4 overflow-hidden break-words text-sm font-normal leading-[150%]",
+                  "overflow-hidden break-words text-sm font-normal leading-[150%]",
                   isUser
-                    ? "rounded-xl rounded-br-none border border-border px-3 py-2 text-foreground"
-                    : "text-primary"
+                    ? "mt-4 rounded-xl rounded-br-none border border-border px-3 py-2 text-foreground"
+                    : "mt-1 w-full text-foreground"
                 )}
                 style={
                   isUser
@@ -116,37 +255,56 @@ export const ChatMessage = React.memo<ChatMessageProps>(
                   <p className="m-0 whitespace-pre-wrap break-words text-sm leading-relaxed">
                     {messageContent}
                   </p>
-                ) : hasContent ? (
+                ) : (
                   <MarkdownContent content={messageContent} />
-                ) : null}
+                )}
               </div>
             </div>
           )}
-          {hasToolCalls && (
-            <div className="mt-4 flex w-full flex-col">
-              {toolCalls.map((toolCall: ToolCall) => {
-                if (toolCall.name === "task") return null;
-                const toolCallGenUiComponent = ui?.find(
-                  (u) => u.metadata?.tool_call_id === toolCall.id
-                );
-                const actionRequest = actionRequestsMap?.get(toolCall.name);
-                const reviewConfig = reviewConfigsMap?.get(toolCall.name);
-                return (
-                  <ToolCallBox
-                    key={toolCall.id}
-                    toolCall={toolCall}
-                    uiComponent={toolCallGenUiComponent}
-                    stream={stream}
-                    graphId={graphId}
-                    actionRequest={actionRequest}
-                    reviewConfig={reviewConfig}
-                    onResume={onResumeInterrupt}
-                    isLoading={isLoading}
-                  />
-                );
-              })}
+
+          {hasToolCalls && (primaryToolCalls.length > 0 || secondaryToolCalls.length > 0) && (
+            <div
+              className={cn(
+                "flex w-full flex-col gap-1",
+                hasContent ? "mt-3" : "mt-2"
+              )}
+            >
+              {primaryToolCalls.map((toolCall) => renderToolCall(toolCall))}
+              {secondaryToolCalls.length > 0 && (
+                <div className="w-full">
+                  <button
+                    type="button"
+                    onClick={() => setSecondaryToolsExpanded((value) => !value)}
+                    className="flex h-7 w-full items-center gap-2 rounded-md px-1 text-left text-xs text-muted-foreground transition-colors hover:bg-accent/50 hover:text-foreground"
+                    aria-expanded={secondaryToolsExpanded}
+                  >
+                    <span className="flex w-[14px] shrink-0 justify-center font-mono text-[11px] text-muted-foreground">
+                      ◈
+                    </span>
+                    <span>已使用相关工具</span>
+                    <span className="text-[11px] text-muted-foreground/70">
+                      {secondaryToolCalls.length}
+                    </span>
+                    <ChevronDown
+                      size={13}
+                      className={cn(
+                        "ml-auto shrink-0 transition-transform",
+                        secondaryToolsExpanded && "rotate-180"
+                      )}
+                    />
+                  </button>
+                  {secondaryToolsExpanded && (
+                    <div className="mt-1 space-y-1 pl-5">
+                      {secondaryToolCalls.map((toolCall) =>
+                        renderToolCall(toolCall)
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           )}
+
           {!isUser && subAgents.length > 0 && (
             <div className="flex w-fit max-w-full flex-col gap-4">
               {subAgents.map((subAgent) => (
@@ -167,7 +325,7 @@ export const ChatMessage = React.memo<ChatMessageProps>(
                     <div className="w-full max-w-full">
                       <div className="bg-surface border-border-light rounded-md border p-4">
                         <h4 className="text-primary/70 mb-2 text-xs font-semibold uppercase tracking-wider">
-                          Input
+                          输入
                         </h4>
                         <div className="mb-4">
                           <MarkdownContent
@@ -177,7 +335,7 @@ export const ChatMessage = React.memo<ChatMessageProps>(
                         {subAgent.output && (
                           <>
                             <h4 className="text-primary/70 mb-2 text-xs font-semibold uppercase tracking-wider">
-                              Output
+                              输出
                             </h4>
                             <MarkdownContent
                               content={extractSubAgentContent(subAgent.output)}

@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useStream } from "@langchain/langgraph-sdk/react";
 import {
   type Message,
@@ -9,7 +9,15 @@ import {
 } from "@langchain/langgraph-sdk";
 import { v4 as uuidv4 } from "uuid";
 import type { UseStreamThread } from "@langchain/langgraph-sdk/react";
-import type { TodoItem } from "@/app/types/types";
+import type {
+  ActivityEvent,
+  ActiveDocument,
+  DocumentProgress,
+  StreamCustomEvent,
+  TaskDistribution,
+  TodoItem,
+} from "@/app/types/types";
+import { uploadDocument as uploadDocumentRequest } from "@/app/utils/documentApi";
 import { useClient } from "@/providers/ClientProvider";
 import { useQueryState } from "nuqs";
 
@@ -17,6 +25,7 @@ export type StateType = {
   messages: Message[];
   todos: TodoItem[];
   files: Record<string, string>;
+  active_document?: ActiveDocument | null;
   email?: {
     id?: string;
     subject?: string;
@@ -27,22 +36,91 @@ export type StateType = {
 
 export function useChat({
   activeAssistant,
+  deploymentUrl,
   onHistoryRevalidate,
   thread,
 }: {
   activeAssistant: Assistant | null;
+  deploymentUrl: string;
   onHistoryRevalidate?: () => void;
   thread?: UseStreamThread<StateType>;
 }) {
   const [threadId, setThreadId] = useQueryState("threadId");
+  const [documentProgress, setDocumentProgress] = useState<
+    Record<string, DocumentProgress>
+  >({});
+  const [activityTimelines, setActivityTimelines] = useState<
+    Record<string, ActivityEvent[]>
+  >({});
+  const [taskDistributions, setTaskDistributions] = useState<
+    Record<string, TaskDistribution>
+  >({});
   const client = useClient();
 
-  const stream = useStream<StateType>({
+  // 切会话时清掉上一次运行残留的瞬态流缓存，避免旧阶段/时间线挂到新消息上
+  useEffect(() => {
+    setDocumentProgress({});
+    setActivityTimelines({});
+    setTaskDistributions({});
+  }, [threadId]);
+
+  const stream = useStream<
+    StateType,
+    { CustomEventType: StreamCustomEvent }
+  >({
     assistantId: activeAssistant?.assistant_id || "",
     client: client ?? undefined,
     reconnectOnMount: true,
     threadId: threadId ?? null,
     onThreadId: setThreadId,
+    onCustomEvent: (data) => {
+      const payload = data as Partial<StreamCustomEvent> | undefined;
+      const toolCallId =
+        typeof payload?.tool_call_id === "string"
+          ? payload.tool_call_id
+          : undefined;
+      if (!payload || !toolCallId || !payload.type) {
+        return;
+      }
+
+      if (
+        payload.type === "test_case_progress" ||
+        payload.type === "document_qa_progress"
+      ) {
+        const progress = payload as DocumentProgress;
+        setDocumentProgress((current) => ({
+          ...current,
+          [toolCallId]: progress,
+        }));
+        return;
+      }
+
+      if (payload.type === "activity_event") {
+        const event = payload as ActivityEvent;
+        if (!event.item_id) return;
+        setActivityTimelines((current) => {
+          const timeline = current[toolCallId] ?? [];
+          const index = timeline.findIndex(
+            (item) => item.item_id === event.item_id
+          );
+          if (index >= 0) {
+            const next = [...timeline];
+            next[index] = { ...event };
+            return { ...current, [toolCallId]: next };
+          }
+          return { ...current, [toolCallId]: [...timeline, { ...event }] };
+        });
+        return;
+      }
+
+      if (payload.type === "task_distribution") {
+        const distribution = payload as TaskDistribution;
+        setTaskDistributions((current) => ({
+          ...current,
+          [toolCallId]: distribution,
+        }));
+      }
+    },
     defaultHeaders: { "x-auth-scheme": "langsmith" },
     // Enable fetching state history when switching to existing threads
     fetchStateHistory: true,
@@ -54,13 +132,18 @@ export function useChat({
   });
 
   const sendMessage = useCallback(
-    (content: string) => {
+    (content: string, activeDocument?: ActiveDocument | null) => {
       const newMessage: Message = { id: uuidv4(), type: "human", content };
       stream.submit(
-        { messages: [newMessage] },
+        {
+          messages: [newMessage],
+          active_document: activeDocument ?? null,
+        },
         {
           optimisticValues: (prev) => ({
+            ...prev,
             messages: [...(prev.messages ?? []), newMessage],
+            active_document: activeDocument ?? null,
           }),
           config: { ...(activeAssistant?.config ?? {}), recursion_limit: 100 },
         }
@@ -69,6 +152,11 @@ export function useChat({
       onHistoryRevalidate?.();
     },
     [stream, activeAssistant?.config, onHistoryRevalidate]
+  );
+
+  const uploadDocument = useCallback(
+    (file: File) => uploadDocumentRequest(deploymentUrl, file),
+    [deploymentUrl]
   );
 
   const runSingleStep = useCallback(
@@ -147,8 +235,14 @@ export function useChat({
 
   return {
     stream,
+    deploymentUrl,
+    threadId,
     todos: stream.values.todos ?? [],
     files: stream.values.files ?? {},
+    activeDocument: stream.values.active_document ?? null,
+    documentProgress,
+    activityTimelines,
+    taskDistributions,
     email: stream.values.email,
     ui: stream.values.ui,
     setFiles,
@@ -158,6 +252,7 @@ export function useChat({
     interrupt: stream.interrupt,
     getMessagesMetadata: stream.getMessagesMetadata,
     sendMessage,
+    uploadDocument,
     runSingleStep,
     continueStream,
     stopStream,

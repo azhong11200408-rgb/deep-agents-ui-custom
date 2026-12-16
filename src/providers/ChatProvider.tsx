@@ -8,6 +8,7 @@ import type { UseStreamThread } from "@langchain/langgraph-sdk/react";
 interface ChatProviderProps {
   children: ReactNode;
   activeAssistant: Assistant | null;
+  deploymentUrl: string;
   onHistoryRevalidate?: () => void;
   thread?: UseStreamThread<StateType>;
 }
@@ -15,10 +16,16 @@ interface ChatProviderProps {
 export function ChatProvider({
   children,
   activeAssistant,
+  deploymentUrl,
   onHistoryRevalidate,
   thread,
 }: ChatProviderProps) {
-  const chat = useChat({ activeAssistant, onHistoryRevalidate, thread });
+  const chat = useChat({
+    activeAssistant,
+    deploymentUrl,
+    onHistoryRevalidate,
+    thread,
+  });
   return <ChatContext.Provider value={chat}>{children}</ChatContext.Provider>;
 }
 

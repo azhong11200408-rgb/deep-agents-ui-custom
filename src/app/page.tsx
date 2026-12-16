@@ -1,21 +1,332 @@
 "use client";
 
-import React, { useState, useEffect, useCallback, Suspense } from "react";
+import React, {
+  useState,
+  useEffect,
+  useCallback,
+  useMemo,
+  useRef,
+  Suspense,
+} from "react";
 import { useQueryState } from "nuqs";
 import { getConfig, saveConfig, StandaloneConfig } from "@/lib/config";
 import { ConfigDialog } from "@/app/components/ConfigDialog";
 import { Button } from "@/components/ui/button";
 import { Assistant } from "@langchain/langgraph-sdk";
 import { ClientProvider, useClient } from "@/providers/ClientProvider";
-import { Settings, MessagesSquare, SquarePen } from "lucide-react";
+import { Settings, MessagesSquare, SquarePen, PanelRight } from "lucide-react";
 import {
   ResizableHandle,
   ResizablePanel,
   ResizablePanelGroup,
 } from "@/components/ui/resizable";
+import type { ImperativePanelHandle } from "react-resizable-panels";
+import type { SuiteViewMode } from "@/app/components/TestCaseResultCard";
 import { ThreadList } from "@/app/components/ThreadList";
-import { ChatProvider } from "@/providers/ChatProvider";
+import { ChatProvider, useChatContext } from "@/providers/ChatProvider";
 import { ChatInterface } from "@/app/components/ChatInterface";
+import { useProcessedMessages } from "@/app/hooks/useProcessedMessages";
+import {
+  RightWorkbenchPanel,
+  type WorkbenchTab,
+} from "@/app/components/RightWorkbenchPanel";
+
+interface WorkspaceShellProps {
+  config: StandaloneConfig;
+  assistant: Assistant | null;
+  sidebar: string | null;
+  hasThreadId: boolean;
+  interruptCount: number;
+  onOpenSidebar: () => void;
+  onCloseSidebar: () => void;
+  onThreadSelect: (id: string) => Promise<void> | void;
+  onNewThread: () => Promise<void> | void;
+  onMutateReady: (fn: () => void) => void;
+  onInterruptCountChange: (count: number) => void;
+  onOpenConfig: () => void;
+}
+
+function WorkspaceShell({
+  config,
+  assistant,
+  sidebar,
+  hasThreadId,
+  interruptCount,
+  onOpenSidebar,
+  onCloseSidebar,
+  onThreadSelect,
+  onNewThread,
+  onMutateReady,
+  onInterruptCountChange,
+  onOpenConfig,
+}: WorkspaceShellProps) {
+  const {
+    activityTimelines,
+    taskDistributions,
+    todos,
+    isLoading,
+  } = useChatContext();
+  const processedMessages = useProcessedMessages();
+
+  const [workbenchOpen, setWorkbenchOpen] = useState(false);
+  const [activeTab, setActiveTab] = useState<WorkbenchTab>("distribution");
+  const [selectedToolCallId, setSelectedToolCallId] = useState<string | null>(
+    null
+  );
+  const dismissedRoundRef = useRef<string | null>(null);
+  const [suiteViewMode, setSuiteViewMode] =
+    useState<SuiteViewMode>("list");
+  const workbenchPanelRef = useRef<ImperativePanelHandle>(null);
+  const prevWorkbenchSizeRef = useRef(34);
+  const xmindWidenedRef = useRef(false);
+
+  const roundKey = useMemo(() => {
+    for (let index = processedMessages.length - 1; index >= 0; index--) {
+      const message = processedMessages[index].message;
+      if (message.type === "human") {
+        return String(message.id ?? `human-${index}`);
+      }
+    }
+    return null;
+  }, [processedMessages]);
+
+  const currentRoundToolCallIds = useMemo(() => {
+    let lastHumanIndex = -1;
+    for (let index = processedMessages.length - 1; index >= 0; index--) {
+      if (processedMessages[index].message.type === "human") {
+        lastHumanIndex = index;
+        break;
+      }
+    }
+    const ids: string[] = [];
+    for (
+      let index = lastHumanIndex + 1;
+      index < processedMessages.length;
+      index++
+    ) {
+      processedMessages[index].toolCalls.forEach((toolCall) => {
+        ids.push(toolCall.id);
+      });
+    }
+    return ids;
+  }, [processedMessages]);
+
+  const hasCurrentRoundSignal = useMemo(() => {
+    if (!roundKey) return false;
+    const hasLiveEvent = currentRoundToolCallIds.some(
+      (id) =>
+        (activityTimelines[id]?.length ?? 0) > 0 ||
+        Boolean(taskDistributions[id])
+    );
+    if (hasLiveEvent) return true;
+    return Boolean(isLoading && todos.length > 0);
+  }, [
+    roundKey,
+    currentRoundToolCallIds,
+    activityTimelines,
+    taskDistributions,
+    isLoading,
+    todos.length,
+  ]);
+
+  useEffect(() => {
+    setSelectedToolCallId(null);
+  }, [roundKey]);
+
+  useEffect(() => {
+    if (!roundKey) return;
+    if (dismissedRoundRef.current === roundKey) return;
+    if (!hasCurrentRoundSignal) return;
+    setWorkbenchOpen(true);
+    setActiveTab("distribution");
+  }, [roundKey, hasCurrentRoundSignal]);
+
+  useEffect(() => {
+    const panel = workbenchPanelRef.current;
+    if (!workbenchOpen || !panel) {
+      xmindWidenedRef.current = false;
+      return;
+    }
+    const shouldWiden = activeTab === "suite" && suiteViewMode === "xmind";
+    if (shouldWiden) {
+      if (!xmindWidenedRef.current) {
+        prevWorkbenchSizeRef.current = panel.getSize();
+        xmindWidenedRef.current = true;
+      }
+      const targetSize = sidebar ? 52 : 62;
+      if (Math.abs(panel.getSize() - targetSize) > 0.25) {
+        panel.resize(targetSize);
+      }
+      return;
+    }
+    if (xmindWidenedRef.current) {
+      panel.resize(prevWorkbenchSizeRef.current);
+      xmindWidenedRef.current = false;
+    }
+  }, [activeTab, sidebar, suiteViewMode, workbenchOpen]);
+
+  const handleCloseWorkbench = useCallback(() => {
+    setWorkbenchOpen(false);
+    if (roundKey) {
+      dismissedRoundRef.current = roundKey;
+    }
+  }, [roundKey]);
+
+  const handleOpenSuite = useCallback((toolCallId: string) => {
+    setSelectedToolCallId(toolCallId);
+    setActiveTab("suite");
+    setWorkbenchOpen(true);
+  }, []);
+
+  const isTaskRunning = useMemo(() => {
+    if (isLoading) return true;
+    if (todos.some((todo) => todo.status === "in_progress")) return true;
+    return currentRoundToolCallIds.some(
+      (id) =>
+        activityTimelines[id]?.some((event) => event.status === "running") ||
+        taskDistributions[id]?.stages.some(
+          (stage) => stage.status === "running"
+        )
+    );
+  }, [
+    isLoading,
+    todos,
+    currentRoundToolCallIds,
+    activityTimelines,
+    taskDistributions,
+  ]);
+
+  return (
+    <div className="flex h-screen flex-col">
+      <header className="flex h-16 items-center justify-between border-b border-border px-6">
+        <div className="flex items-center gap-4">
+          <h1 className="text-xl font-semibold">Deep Agent 控制台</h1>
+          {!sidebar && (
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={onOpenSidebar}
+              className="rounded-md border border-border bg-card p-3 text-foreground hover:bg-accent"
+            >
+              <MessagesSquare className="mr-2 h-4 w-4" />
+              会话列表
+              {interruptCount > 0 && (
+                <span className="ml-2 inline-flex min-h-4 min-w-4 items-center justify-center rounded-full bg-destructive px-1 text-[10px] text-destructive-foreground">
+                  {interruptCount}
+                </span>
+              )}
+            </Button>
+          )}
+        </div>
+        <div className="flex items-center gap-2">
+          <div className="text-sm text-muted-foreground">
+            <span className="font-medium">智能体：</span>{" "}
+            {config.assistantId}
+          </div>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() =>
+              workbenchOpen ? handleCloseWorkbench() : setWorkbenchOpen(true)
+            }
+            aria-pressed={workbenchOpen}
+            className="relative border-border bg-card text-foreground hover:bg-accent hover:text-accent-foreground"
+          >
+            <PanelRight className="mr-2 h-4 w-4" />
+            任务面板
+            {isTaskRunning && (
+              <span className="ml-2 inline-flex h-2 w-2 shrink-0">
+                <span className="absolute inline-flex h-2 w-2 animate-ping rounded-full bg-emerald-500 opacity-60" />
+                <span className="relative inline-flex h-2 w-2 rounded-full bg-emerald-500" />
+              </span>
+            )}
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={onOpenConfig}
+            className="border-border bg-card text-foreground hover:bg-accent hover:text-accent-foreground"
+          >
+            <Settings className="mr-2 h-4 w-4" />
+            设置
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={onNewThread}
+            disabled={!hasThreadId}
+            className="border-[#2F6868] bg-[#2F6868] text-white hover:bg-[#2F6868]/80"
+          >
+            <SquarePen className="mr-2 h-4 w-4" />
+            新会话
+          </Button>
+        </div>
+      </header>
+
+      <div className="flex-1 overflow-hidden">
+        <ResizablePanelGroup
+          direction="horizontal"
+          autoSaveId="standalone-chat"
+        >
+          {sidebar && (
+            <>
+              <ResizablePanel
+                id="thread-history"
+                order={1}
+                defaultSize={25}
+                minSize={20}
+                className="relative min-w-[380px]"
+              >
+                <ThreadList
+                  onThreadSelect={async (id) => {
+                    await onThreadSelect(id);
+                  }}
+                  onMutateReady={onMutateReady}
+                  onClose={onCloseSidebar}
+                  onInterruptCountChange={onInterruptCountChange}
+                />
+              </ResizablePanel>
+              <ResizableHandle />
+            </>
+          )}
+
+          <ResizablePanel
+            id="chat"
+            className="relative flex min-w-[360px] flex-col"
+            order={2}
+          >
+            <ChatInterface
+              assistant={assistant}
+              onOpenSuite={handleOpenSuite}
+            />
+          </ResizablePanel>
+
+          {workbenchOpen && (
+            <>
+              <ResizableHandle />
+              <ResizablePanel
+                ref={workbenchPanelRef}
+                id="workbench"
+                order={3}
+                defaultSize={34}
+                minSize={25}
+                className="relative flex min-w-[320px] flex-col"
+              >
+                <RightWorkbenchPanel
+                  activeTab={activeTab}
+                  onTabChange={setActiveTab}
+                  onClose={handleCloseWorkbench}
+                  selectedToolCallId={selectedToolCallId}
+                  onSuiteViewModeChange={setSuiteViewMode}
+                />
+              </ResizablePanel>
+            </>
+          )}
+        </ResizablePanelGroup>
+      </div>
+    </div>
+  );
+}
 
 interface HomePageInnerProps {
   config: StandaloneConfig;
@@ -59,7 +370,7 @@ function HomePageInner({
           config: {},
           metadata: {},
           version: 1,
-          name: "Assistant",
+          name: "智能体",
           context: {},
         });
       }
@@ -110,95 +421,30 @@ function HomePageInner({
         onSave={handleSaveConfig}
         initialConfig={config}
       />
-      <div className="flex h-screen flex-col">
-        <header className="flex h-16 items-center justify-between border-b border-border px-6">
-          <div className="flex items-center gap-4">
-            <h1 className="text-xl font-semibold">Deep Agent UI</h1>
-            {!sidebar && (
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={() => setSidebar("1")}
-                className="rounded-md border border-border bg-card p-3 text-foreground hover:bg-accent"
-              >
-                <MessagesSquare className="mr-2 h-4 w-4" />
-                Threads
-                {interruptCount > 0 && (
-                  <span className="ml-2 inline-flex min-h-4 min-w-4 items-center justify-center rounded-full bg-destructive px-1 text-[10px] text-destructive-foreground">
-                    {interruptCount}
-                  </span>
-                )}
-              </Button>
-            )}
-          </div>
-          <div className="flex items-center gap-2">
-            <div className="text-sm text-muted-foreground">
-              <span className="font-medium">Assistant:</span>{" "}
-              {config.assistantId}
-            </div>
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => setConfigDialogOpen(true)}
-            >
-              <Settings className="mr-2 h-4 w-4" />
-              Settings
-            </Button>
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => setThreadId(null)}
-              disabled={!threadId}
-              className="border-[#2F6868] bg-[#2F6868] text-white hover:bg-[#2F6868]/80"
-            >
-              <SquarePen className="mr-2 h-4 w-4" />
-              New Thread
-            </Button>
-          </div>
-        </header>
-
-        <div className="flex-1 overflow-hidden">
-          <ResizablePanelGroup
-            direction="horizontal"
-            autoSaveId="standalone-chat"
-          >
-            {sidebar && (
-              <>
-                <ResizablePanel
-                  id="thread-history"
-                  order={1}
-                  defaultSize={25}
-                  minSize={20}
-                  className="relative min-w-[380px]"
-                >
-                  <ThreadList
-                    onThreadSelect={async (id) => {
-                      await setThreadId(id);
-                    }}
-                    onMutateReady={(fn) => setMutateThreads(() => fn)}
-                    onClose={() => setSidebar(null)}
-                    onInterruptCountChange={setInterruptCount}
-                  />
-                </ResizablePanel>
-                <ResizableHandle />
-              </>
-            )}
-
-            <ResizablePanel
-              id="chat"
-              className="relative flex flex-col"
-              order={2}
-            >
-              <ChatProvider
-                activeAssistant={assistant}
-                onHistoryRevalidate={() => mutateThreads?.()}
-              >
-                <ChatInterface assistant={assistant} />
-              </ChatProvider>
-            </ResizablePanel>
-          </ResizablePanelGroup>
-        </div>
-      </div>
+      <ChatProvider
+        activeAssistant={assistant}
+        deploymentUrl={config.deploymentUrl}
+        onHistoryRevalidate={() => mutateThreads?.()}
+      >
+        <WorkspaceShell
+          config={config}
+          assistant={assistant}
+          sidebar={sidebar}
+          hasThreadId={Boolean(threadId)}
+          interruptCount={interruptCount}
+          onOpenSidebar={() => setSidebar("1")}
+          onCloseSidebar={() => setSidebar(null)}
+          onThreadSelect={async (id) => {
+            await setThreadId(id);
+          }}
+          onNewThread={async () => {
+            await setThreadId(null);
+          }}
+          onMutateReady={(fn) => setMutateThreads(() => fn)}
+          onInterruptCountChange={setInterruptCount}
+          onOpenConfig={() => setConfigDialogOpen(true)}
+        />
+      </ChatProvider>
     </>
   );
 }
@@ -247,15 +493,15 @@ function HomePageContent() {
         />
         <div className="flex h-screen items-center justify-center">
           <div className="text-center">
-            <h1 className="text-2xl font-bold">Welcome to Standalone Chat</h1>
+            <h1 className="text-2xl font-bold">欢迎使用 Deep Agent</h1>
             <p className="mt-2 text-muted-foreground">
-              Configure your deployment to get started
+              请先配置部署连接信息以开始使用
             </p>
             <Button
               onClick={() => setConfigDialogOpen(true)}
               className="mt-4"
             >
-              Open Configuration
+              打开配置
             </Button>
           </div>
         </div>
@@ -283,7 +529,7 @@ export default function HomePage() {
     <Suspense
       fallback={
         <div className="flex h-screen items-center justify-center">
-          <p className="text-muted-foreground">Loading...</p>
+          <p className="text-muted-foreground">加载中...</p>
         </div>
       }
     >

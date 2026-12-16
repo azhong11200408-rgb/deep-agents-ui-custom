@@ -30,6 +30,34 @@ export function extractStringFromMessageContent(message: Message): string {
     : "";
 }
 
+export function extractReasoningFromMessage(message: Message): string {
+  const parts: string[] = [];
+  const additional = message.additional_kwargs as
+    | Record<string, unknown>
+    | undefined;
+  const reasoning = additional?.reasoning_content;
+  if (typeof reasoning === "string" && reasoning.trim()) {
+    parts.push(reasoning.trim());
+  }
+
+  if (Array.isArray(message.content)) {
+    for (const block of message.content as unknown[]) {
+      if (!block || typeof block !== "object") continue;
+      const record = block as Record<string, unknown>;
+      if (record.type !== "thinking") continue;
+      const text =
+        typeof record.thinking === "string"
+          ? record.thinking
+          : typeof record.text === "string"
+            ? record.text
+            : "";
+      if (text.trim()) parts.push(text.trim());
+    }
+  }
+
+  return parts.join("\n\n");
+}
+
 export function extractSubAgentContent(data: unknown): string {
   if (typeof data === "string") {
     return data;

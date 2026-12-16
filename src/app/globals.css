@@ -33,8 +33,21 @@
     --color-text-primary: #111827;
     --color-text-secondary: #6b7280;
     --color-text-tertiary: #9ca3af;
+    --color-text-placeholder: #aab2bd;
     --color-file-button: #ffffff;
     --color-file-button-hover: #e5e7eb;
+
+    /* Tailwind 主题里 text-* / border-* 使用的变量别名，
+       统一指向上面的 --color-* 语义色，避免变量缺失导致颜色继承正文色 */
+    --text-primary: var(--color-text-primary);
+    --text-secondary: var(--color-text-secondary);
+    --text-tertiary: var(--color-text-tertiary);
+    --text-placeholder: var(--color-text-placeholder);
+    --text-quaternary: #cbd2da;
+    --text-disabled: #cbd2da;
+    --text-error: var(--color-error);
+    --text-success: var(--color-success);
+    --text-warning: var(--color-warning);
 
     /* Dark theme colors */
     --color-primary-dark: #2dd4bf;
@@ -155,6 +168,7 @@
       --color-text-primary: #f3f4f6;
       --color-text-secondary: #9ca3af;
       --color-text-tertiary: #6b7280;
+      --color-text-placeholder: #6f7683;
       --color-file-button: #2a2a2a;
       --color-file-button-hover: #353535;
 
@@ -353,6 +367,38 @@ button {
   }
 }
 
+/* 阶段进度条当前段的流光效果 */
+@keyframes progress-sweep {
+  0% {
+    transform: translateX(-60%);
+  }
+  100% {
+    transform: translateX(260%);
+  }
+}
+
+.progress-active {
+  position: relative;
+  overflow: hidden;
+}
+
+.progress-active::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 45%;
+  border-radius: 9999px;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    rgba(255, 255, 255, 0.8),
+    transparent
+  );
+  animation: progress-sweep 1.3s ease-in-out infinite;
+}
+
 /* Custom scrollbar styles */
 .scrollbar-pretty {
   overflow-y: scroll;
@@ -373,6 +419,104 @@ button {
 
 .scrollbar-pretty::-webkit-scrollbar-thumb:hover {
   background-color: #9ca3af;
+}
+
+/* GitHub-style Markdown alert callouts */
+.markdown-alert {
+  --alert-accent: 59 130 246;
+  margin: 1rem 0;
+  padding: 0.75rem 0.875rem;
+  border-left: 3px solid rgb(var(--alert-accent));
+  border-radius: 0.5rem;
+  background-color: rgb(var(--alert-accent) / 0.08);
+  color: var(--color-text-primary);
+}
+
+.markdown-alert:last-child {
+  margin-bottom: 0;
+}
+
+.markdown-alert-title {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  margin-bottom: 0.375rem;
+  font-size: 0.75rem;
+  font-weight: 600;
+  line-height: 1.25rem;
+  letter-spacing: 0.01em;
+  color: rgb(var(--alert-accent));
+}
+
+.markdown-alert-body {
+  font-size: 0.875rem;
+  line-height: 1.65;
+  color: var(--color-text-primary);
+}
+
+.markdown-alert-body > p:last-child,
+.markdown-alert-body > ul:last-child,
+.markdown-alert-body > ol:last-child {
+  margin-bottom: 0;
+}
+
+.markdown-alert-body ul,
+.markdown-alert-body ol {
+  margin: 0.25rem 0 0;
+}
+
+.markdown-alert[data-alert="note"] {
+  --alert-accent: 59 130 246;
+}
+
+.markdown-alert[data-alert="tip"] {
+  --alert-accent: 16 185 129;
+}
+
+.markdown-alert[data-alert="important"] {
+  --alert-accent: 139 92 246;
+}
+
+.markdown-alert[data-alert="warning"] {
+  --alert-accent: 245 158 11;
+}
+
+.markdown-alert[data-alert="caution"] {
+  --alert-accent: 239 68 68;
+}
+
+@media (prefers-color-scheme: dark) {
+  .markdown-alert {
+    background-color: rgb(var(--alert-accent) / 0.14);
+  }
+
+  .markdown-alert[data-alert="note"] {
+    --alert-accent: 96 165 250;
+  }
+
+  .markdown-alert[data-alert="tip"] {
+    --alert-accent: 52 211 153;
+  }
+
+  .markdown-alert[data-alert="important"] {
+    --alert-accent: 167 139 250;
+  }
+
+  .markdown-alert[data-alert="warning"] {
+    --alert-accent: 251 191 36;
+  }
+
+  .markdown-alert[data-alert="caution"] {
+    --alert-accent: 248 113 113;
+  }
+
+  .scrollbar-pretty::-webkit-scrollbar-thumb {
+    background-color: #4b5563;
+  }
+
+  .scrollbar-pretty::-webkit-scrollbar-thumb:hover {
+    background-color: #6b7280;
+  }
 }
 
 /* Global diff highlighting styles */
