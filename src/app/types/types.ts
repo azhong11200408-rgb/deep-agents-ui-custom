@@ -5,6 +5,44 @@ export interface ActiveDocument {
   created_at?: string;
 }
 
+export type SkillCategory = "core" | "domain" | "review" | "report" | "team" | string;
+export type SkillStage = "both" | "review" | "report" | string;
+export type SkillSource = "builtin" | "team" | string;
+
+export interface SkillSummary {
+  name: string;
+  display_name: string;
+  description: string;
+  category: SkillCategory;
+  stage: SkillStage;
+  source: SkillSource;
+  writable: boolean;
+  include_tools?: string[];
+}
+
+export interface SkillsResponse {
+  skills: SkillSummary[];
+}
+
+/** 单个技能的只读详情：SKILL.md 正文与 references 参考文档 */
+export interface SkillReference {
+  name: string;
+  content: string;
+}
+
+export interface SkillDetail {
+  name: string;
+  metadata: {
+    display_name?: string;
+    description?: string;
+    category?: string;
+    stage?: string;
+    [key: string]: unknown;
+  };
+  content: string;
+  references: SkillReference[];
+}
+
 export type TestCaseStage =
   | "preparing"
   | "parsing"
@@ -48,7 +86,78 @@ export interface DocumentQuestionProgress {
   failed_stage?: DocumentQuestionStage;
 }
 
-export type DocumentProgress = TestCaseProgress | DocumentQuestionProgress;
+export type PrdCleanStage =
+  | "preparing"
+  | "converting"
+  | "cleaning"
+  | "parsed"
+  | "extracting"
+  | "auditing"
+  | "complete"
+  | "failed";
+
+export interface PrdPageProgress {
+  page_no: number;
+  status: "pending" | "running" | "done" | "error";
+  route?: "vision" | "text" | "cache" | string;
+  page_kind?: string | null;
+  title?: string | null;
+  anomaly_count?: number;
+  elapsed_ms?: number;
+  error?: string;
+}
+
+export interface PrdCleanProgress {
+  type: "prd_clean_progress";
+  tool_call_id: string;
+  stage: PrdCleanStage;
+  job_id?: string;
+  filename?: string;
+  converter?: string;
+  cached?: boolean;
+  page_count?: number;
+  kept_count?: number;
+  dropped_count?: number;
+  completed?: number;
+  total?: number;
+  vision_count?: number;
+  text_count?: number;
+  cached_count?: number;
+  failed_count?: number;
+  item_count?: number;
+  tag_counts?: Record<string, number>;
+  detail?: string;
+  elapsed_ms?: number;
+  failed_stage?: string;
+  pages?: PrdPageProgress[];
+}
+
+export interface PrdCleanArtifact {
+  type: "prd_clean_result";
+  job_id: string;
+  filename: string;
+  converter?: string;
+  page_count: number;
+  kept_count: number;
+  dropped_count: number;
+  item_count: number;
+  section_count?: number;
+  glossary_count?: number;
+  tag_counts?: Record<string, number>;
+  vision_count?: number;
+  text_count?: number;
+  cached_count?: number;
+  failed_pages?: number[];
+  reused_full_cache?: boolean;
+  pages?: PrdPageProgress[];
+  timeline?: ActivityEvent[];
+  total_elapsed_ms?: number;
+}
+
+export type DocumentProgress =
+  | TestCaseProgress
+  | DocumentQuestionProgress
+  | PrdCleanProgress;
 
 export type ActivityKind =
   | "thinking"
@@ -116,6 +225,15 @@ export type StreamCustomEvent =
   | ActivityEvent
   | TaskDistribution;
 
+/** 生成完成时由后端 audit_test_suite 顺手写入的轻量质量摘要 */
+export interface SuiteAuditSummary {
+  quality_score: number;
+  vague_expectation_case_count: number;
+  duplicate_pair_count: number;
+  positive_only_count: number;
+  priority_status: string;
+}
+
 export interface TestCaseSuiteArtifact {
   type: "test_case_suite";
   suite_id: string;
@@ -123,6 +241,8 @@ export interface TestCaseSuiteArtifact {
   point_count: number;
   case_count: number;
   question_count: number;
+  applied_skills?: string[];
+  audit_summary?: SuiteAuditSummary;
   timeline?: ActivityEvent[];
   total_elapsed_ms?: number;
   distribution?: TaskDistribution;
@@ -166,6 +286,7 @@ export interface TestSuite {
   points: GeneratedTestPoint[];
   cases: GeneratedTestCase[];
   open_questions: string[];
+  applied_skills?: string[];
 }
 
 export interface ToolCall {
@@ -175,6 +296,7 @@ export interface ToolCall {
   result?: string;
   status: "pending" | "completed" | "error" | "interrupted";
   artifact?: TestCaseSuiteArtifact;
+  prdArtifact?: PrdCleanArtifact;
   progress?: DocumentProgress;
   timeline?: ActivityEvent[];
   distribution?: TaskDistribution;

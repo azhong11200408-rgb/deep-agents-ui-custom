@@ -1,7 +1,6 @@
 import type {
   CaseCategory,
   GeneratedTestCase,
-  GeneratedTestPoint,
   Priority,
   TestSuite,
 } from "@/app/types/types";
@@ -13,6 +12,10 @@ export interface XmindNodeMeta {
   nodeType: "root" | "point" | "group" | "case" | "step" | "expected" | "questions";
   caseId?: string;
   pointId?: string;
+  stepIndex?: number;
+  questionIndex?: number;
+  groupKind?: "priority" | "category";
+  groupValue?: string;
 }
 
 export interface XmindTag {
@@ -24,12 +27,12 @@ export interface XmindTag {
 }
 
 export interface XmindTreeNode {
+  id: string;
   data: {
     text: string;
     expand: boolean;
     tag?: XmindTag[];
     meta: XmindNodeMeta;
-    note?: string;
   };
   children: XmindTreeNode[];
 }
@@ -73,17 +76,18 @@ function categoryOf(testCase: GeneratedTestCase): CaseCategory {
 }
 
 function node(
+  id: string,
   text: string,
   depth: number,
   expandLevel: XmindExpandLevel,
   meta: XmindNodeMeta,
   children: XmindTreeNode[] = [],
-  extra: { tag?: XmindTag[]; note?: string } = {}
+  extra: { tag?: XmindTag[] } = {}
 ): XmindTreeNode {
   return {
+    id,
     data: {
       text,
-      // Build collapsed nodes directly instead of rendering everything first.
       expand: depth < expandLevel,
       meta,
       ...extra,
@@ -100,6 +104,7 @@ function caseNode(
   const category = categoryOf(testCase);
   const steps = testCase.steps.map((step, index) =>
     node(
+      `step:${testCase.id}:${index}`,
       `步骤 ${index + 1}：${step.action}`,
       depth + 1,
       expandLevel,
@@ -107,9 +112,11 @@ function caseNode(
         nodeType: "step",
         caseId: testCase.id,
         pointId: testCase.point_id,
+        stepIndex: index,
       },
       [
         node(
+          `exp:${testCase.id}:${index}`,
           `预期：${step.expected_result}`,
           depth + 2,
           expandLevel,
@@ -117,12 +124,14 @@ function caseNode(
             nodeType: "expected",
             caseId: testCase.id,
             pointId: testCase.point_id,
+            stepIndex: index,
           }
         ),
       ]
     )
   );
   return node(
+    `case:${testCase.id}`,
     `${testCase.id} ${testCase.title}`,
     depth,
     expandLevel,
@@ -137,21 +146,8 @@ function caseNode(
         { text: testCase.priority, style: PRIORITY_TAG_STYLE[testCase.priority] },
         { text: CATEGORY_LABELS[category], style: CATEGORY_TAG_STYLE[category] },
       ],
-      note: [
-        `前置条件：${testCase.preconditions.join("；")}`,
-        `测试数据：${testCase.test_data.join("；") || "无"}`,
-        `假设与待确认：${testCase.assumptions.join("；") || "无"}`,
-      ].join("\n"),
     }
   );
-}
-
-function pointNote(point: GeneratedTestPoint): string {
-  return [
-    `业务规则：${point.business_rule}`,
-    `测试场景：${point.scenario}`,
-    `原文依据：${point.source_excerpt}`,
-  ].join("\n");
 }
 
 export function buildXmindTree(
@@ -161,43 +157,65 @@ export function buildXmindTree(
     groupBy,
     expandLevel,
     includeQuestions,
+    showEmptyPoints = false,
   }: {
     groupBy: XmindGroupBy;
     expandLevel: XmindExpandLevel;
     includeQuestions: boolean;
+    /** 无筛选条件时保留尚未挂用例的测试点，方便新建测试点后继续补充用例 */
+    showEmptyPoints?: boolean;
   }
 ): XmindTreeNode {
   const branches: XmindTreeNode[] = [];
 
   if (groupBy === "point") {
-    suite.points.forEach((point) => {
-      const cases = filteredCases.filter(
-        (testCase) => testCase.point_id === point.id
-      );
-      if (cases.length === 0) return;
+    // O(P + C) 单趟分组索引，替代原 O(P × C) 嵌套 filter
+    const casesByPoint = new Map<string, GeneratedTestCase[]>();
+    for (let i = 0; i < filteredCases.length; i++) {
+      const testCase = filteredCases[i];
+      const bucket = casesByPoint.get(testCase.point_id);
+      if (bucket) {
+        bucket.push(testCase);
+      } else {
+        casesByPoint.set(testCase.point_id, [testCase]);
+      }
+    }
+    for (let i = 0; i < suite.points.length; i++) {
+      const point = suite.points[i];
+      const cases = casesByPoint.get(point.id) ?? [];
+      if (cases.length === 0 && !showEmptyPoints) continue;
       branches.push(
         node(
+          `point:${point.id}`,
           `${point.id} ${point.title}`,
           1,
           expandLevel,
           { nodeType: "point", pointId: point.id },
-          cases.map((testCase) => caseNode(testCase, 2, expandLevel)),
-          { note: pointNote(point) }
+          cases.map((testCase) => caseNode(testCase, 2, expandLevel))
         )
       );
-    });
+    }
   } else if (groupBy === "priority") {
+    const casesByPriority = new Map<Priority, GeneratedTestCase[]>();
+    for (let i = 0; i < filteredCases.length; i++) {
+      const testCase = filteredCases[i];
+      const bucket = casesByPriority.get(testCase.priority);
+      if (bucket) {
+        bucket.push(testCase);
+      } else {
+        casesByPriority.set(testCase.priority, [testCase]);
+      }
+    }
     (["P0", "P1", "P2", "P3"] as Priority[]).forEach((priority) => {
-      const cases = filteredCases.filter(
-        (testCase) => testCase.priority === priority
-      );
-      if (cases.length === 0) return;
+      const cases = casesByPriority.get(priority);
+      if (!cases || cases.length === 0) return;
       branches.push(
         node(
+          `group:priority:${priority}`,
           `${PRIORITY_LABELS[priority]}（${cases.length}）`,
           1,
           expandLevel,
-          { nodeType: "group" },
+          { nodeType: "group", groupKind: "priority", groupValue: priority },
           cases.map((testCase) => caseNode(testCase, 2, expandLevel)),
           {
             tag: [
@@ -208,17 +226,27 @@ export function buildXmindTree(
       );
     });
   } else {
+    const casesByCategory = new Map<CaseCategory, GeneratedTestCase[]>();
+    for (let i = 0; i < filteredCases.length; i++) {
+      const testCase = filteredCases[i];
+      const cat = categoryOf(testCase);
+      const bucket = casesByCategory.get(cat);
+      if (bucket) {
+        bucket.push(testCase);
+      } else {
+        casesByCategory.set(cat, [testCase]);
+      }
+    }
     (Object.keys(CATEGORY_LABELS) as CaseCategory[]).forEach((category) => {
-      const cases = filteredCases.filter(
-        (testCase) => categoryOf(testCase) === category
-      );
-      if (cases.length === 0) return;
+      const cases = casesByCategory.get(category);
+      if (!cases || cases.length === 0) return;
       branches.push(
         node(
+          `group:category:${category}`,
           `${CATEGORY_LABELS[category]}（${cases.length}）`,
           1,
           expandLevel,
-          { nodeType: "group" },
+          { nodeType: "group", groupKind: "category", groupValue: category },
           cases.map((testCase) => caseNode(testCase, 2, expandLevel)),
           {
             tag: [
@@ -236,18 +264,23 @@ export function buildXmindTree(
   if (includeQuestions && suite.open_questions.length > 0) {
     branches.push(
       node(
+        "group:questions",
         `⚠ 待澄清问题（${suite.open_questions.length}）`,
         1,
         expandLevel,
         { nodeType: "questions" },
-        suite.open_questions.map((question) =>
-          node(question, 2, expandLevel, { nodeType: "questions" })
+        suite.open_questions.map((question, index) =>
+          node(`question:${index}`, question, 2, expandLevel, {
+            nodeType: "questions",
+            questionIndex: index,
+          })
         )
       )
     );
   }
 
   return node(
+    `root:${suite.suite_id}`,
     `${suite.title} - 测试套件`,
     0,
     expandLevel,

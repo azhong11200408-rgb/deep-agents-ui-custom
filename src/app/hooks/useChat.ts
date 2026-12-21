@@ -21,11 +21,22 @@ import { uploadDocument as uploadDocumentRequest } from "@/app/utils/documentApi
 import { useClient } from "@/providers/ClientProvider";
 import { useQueryState } from "nuqs";
 
+export interface PrdJob {
+  job_id: string;
+  manifest_path: string;
+  clean_prd_path: string;
+  issues_path: string;
+}
+
 export type StateType = {
   messages: Message[];
   todos: TodoItem[];
   files: Record<string, string>;
   active_document?: ActiveDocument | null;
+  /** 本次运行显式固定的技能名称（DeepAgents pinned_skills） */
+  pinned_skills?: string[];
+  /** prd_clean 图写入的清洗任务信息 */
+  prd_job?: PrdJob | null;
   email?: {
     id?: string;
     subject?: string;
@@ -57,12 +68,12 @@ export function useChat({
   >({});
   const client = useClient();
 
-  // 切会话时清掉上一次运行残留的瞬态流缓存，避免旧阶段/时间线挂到新消息上
+  // 切会话或切换智能体时清掉上一次运行残留的瞬态流缓存，避免旧阶段/时间线挂到新消息上
   useEffect(() => {
     setDocumentProgress({});
     setActivityTimelines({});
     setTaskDistributions({});
-  }, [threadId]);
+  }, [threadId, activeAssistant?.assistant_id]);
 
   const stream = useStream<
     StateType,
@@ -85,7 +96,8 @@ export function useChat({
 
       if (
         payload.type === "test_case_progress" ||
-        payload.type === "document_qa_progress"
+        payload.type === "document_qa_progress" ||
+        payload.type === "prd_clean_progress"
       ) {
         const progress = payload as DocumentProgress;
         setDocumentProgress((current) => ({
@@ -132,26 +144,47 @@ export function useChat({
   });
 
   const sendMessage = useCallback(
-    (content: string, activeDocument?: ActiveDocument | null) => {
+    (
+      content: string,
+      activeDocument?: ActiveDocument | null,
+      pinnedSkills?: string[]
+    ) => {
       const newMessage: Message = { id: uuidv4(), type: "human", content };
+      // 仅当调用方明确传入文档参数时才写入 active_document，
+      // 避免向没有该字段的图（如 research）传递多余输入
+      const shouldAttachDocument = activeDocument !== undefined;
+      // 仅显式选中了技能时才携带 pinned_skills；不写入 optimisticValues，
+      // 交由后端 SkillsMiddleware 按原生协议注入 pinned_skill 消息
+      const shouldSendPinnedSkills = Boolean(
+        pinnedSkills && pinnedSkills.length > 0
+      );
+      const graphId =
+        activeAssistant?.graph_id || activeAssistant?.assistant_id || "";
       stream.submit(
         {
           messages: [newMessage],
-          active_document: activeDocument ?? null,
+          ...(shouldAttachDocument
+            ? { active_document: activeDocument ?? null }
+            : {}),
+          ...(shouldSendPinnedSkills ? { pinned_skills: pinnedSkills } : {}),
         },
         {
           optimisticValues: (prev) => ({
             ...prev,
             messages: [...(prev.messages ?? []), newMessage],
-            active_document: activeDocument ?? null,
+            ...(shouldAttachDocument
+              ? { active_document: activeDocument ?? null }
+              : {}),
           }),
           config: { ...(activeAssistant?.config ?? {}), recursion_limit: 100 },
+          // 把图名写入会话元数据，供历史会话按智能体隔离筛选
+          metadata: graphId ? { graph_id: graphId } : undefined,
         }
       );
       // Update thread list immediately when sending a message
       onHistoryRevalidate?.();
     },
-    [stream, activeAssistant?.config, onHistoryRevalidate]
+    [stream, activeAssistant?.config, activeAssistant?.graph_id, activeAssistant?.assistant_id, onHistoryRevalidate]
   );
 
   const uploadDocument = useCallback(
@@ -240,6 +273,7 @@ export function useChat({
     todos: stream.values.todos ?? [],
     files: stream.values.files ?? {},
     activeDocument: stream.values.active_document ?? null,
+    prdJob: stream.values.prd_job ?? null,
     documentProgress,
     activityTimelines,
     taskDistributions,

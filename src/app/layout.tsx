@@ -1,6 +1,11 @@
+import type { Metadata } from "next";
 import { NuqsAdapter } from "nuqs/adapters/next/app";
 import { Toaster } from "sonner";
 import "./globals.css";
+
+export const metadata: Metadata = {
+  title: "智良工作台",
+};
 
 export default function RootLayout({
   children,
@@ -17,7 +22,7 @@ export default function RootLayout({
         suppressHydrationWarning
       >
         <NuqsAdapter>{children}</NuqsAdapter>
-        <Toaster />
+        <Toaster position="top-center" offset={64} />
       </body>
     </html>
   );

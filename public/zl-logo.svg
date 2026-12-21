@@ -1,0 +1,100 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" fill="none">
+  <style>
+    .zl-dark { display: none; }
+    @media (prefers-color-scheme: dark) {
+      .zl-light { display: none; }
+      .zl-dark { display: inline; }
+    }
+  </style>
+  <defs>
+    
+    <linearGradient id="al_baseGrad" x1="213" y1="329" x2="786" y2="670" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0A1B1C"/>
+      <stop offset="100%" stop-color="#0F2829"/>
+    </linearGradient>
+    <linearGradient id="al_diagGrad" x1="450" y1="400" x2="255" y2="600" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#133334"/>
+      <stop offset="100%" stop-color="#1B4445"/>
+    </linearGradient>
+    <linearGradient id="al_foldShad" x1="422" y1="404" x2="404" y2="452" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#051112" stop-opacity="0.62"/>
+      <stop offset="100%" stop-color="#051112" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="al_botShad" x1="278" y1="590" x2="270" y2="615" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#040D0E" stop-opacity="0.5"/>
+      <stop offset="100%" stop-color="#040D0E" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="al_zTopGrad" x1="213" y1="340" x2="480" y2="418" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#184747"/>
+      <stop offset="38%" stop-color="#1F7E79"/>
+      <stop offset="76%" stop-color="#1EB4A3"/>
+      <stop offset="100%" stop-color="#2DD4BF"/>
+    </linearGradient>
+    <linearGradient id="al_sparkGrad" x1="695" y1="396" x2="761" y2="329" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#14B8A6"/>
+      <stop offset="55%" stop-color="#2DD4BF"/>
+      <stop offset="100%" stop-color="#5EEAD4"/>
+    </linearGradient>
+    <clipPath id="al_zClip"><path d="M 212.9 328.5 L 440.1 328.5 A 45 45 0 0 1 474.2 402.8 L 302.5 602.5 L 418.8 602.5 A 67.5 67.5 0 0 1 486.3 670.0 L 212.9 670.0 L 212.9 602.5 L 390.0 396.5 L 280.9 396.5 A 68 68 0 0 1 212.9 328.5 Z"/></clipPath>
+    
+    
+    <linearGradient id="ad_baseGrad" x1="213" y1="329" x2="786" y2="670" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#225B5B"/>
+      <stop offset="55%" stop-color="#2B7470"/>
+      <stop offset="100%" stop-color="#23605E"/>
+    </linearGradient>
+    <linearGradient id="ad_diagGrad" x1="450" y1="400" x2="255" y2="600" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#276C6A"/>
+      <stop offset="100%" stop-color="#359E97"/>
+    </linearGradient>
+    <linearGradient id="ad_foldShad" x1="422" y1="404" x2="404" y2="452" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#071718" stop-opacity="0.72"/>
+      <stop offset="100%" stop-color="#071718" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="ad_botShad" x1="278" y1="590" x2="270" y2="615" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#071718" stop-opacity="0.58"/>
+      <stop offset="100%" stop-color="#071718" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="ad_zTopGrad" x1="213" y1="340" x2="480" y2="410" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2DD4BF"/>
+      <stop offset="45%" stop-color="#6EE7D8"/>
+      <stop offset="82%" stop-color="#CCFBF1"/>
+      <stop offset="100%" stop-color="#F0FDFA"/>
+    </linearGradient>
+    <linearGradient id="ad_sparkGrad" x1="695" y1="396" x2="761" y2="329" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#5EEAD4"/>
+      <stop offset="60%" stop-color="#B8F7EC"/>
+      <stop offset="100%" stop-color="#F0FDFA"/>
+    </linearGradient>
+    <linearGradient id="ad_rimL" x1="213" y1="329" x2="786" y2="670" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#5EEAD4" stop-opacity="0.52"/>
+      <stop offset="100%" stop-color="#2DD4BF" stop-opacity="0.18"/>
+    </linearGradient>
+    <clipPath id="ad_zClip"><path d="M 212.9 328.5 L 440.1 328.5 A 45 45 0 0 1 474.2 402.8 L 302.5 602.5 L 418.8 602.5 A 67.5 67.5 0 0 1 486.3 670.0 L 212.9 670.0 L 212.9 602.5 L 390.0 396.5 L 280.9 396.5 A 68 68 0 0 1 212.9 328.5 Z"/></clipPath>
+    
+  </defs>
+  <g class="zl-light" transform="translate(-132.60 -132.32) scale(0.77782)">
+    <g clip-path="url(#al_zClip)">
+      <path d="M 212.9 328.5 L 440.1 328.5 A 45 45 0 0 1 474.2 402.8 L 302.5 602.5 L 418.8 602.5 A 67.5 67.5 0 0 1 486.3 670.0 L 212.9 670.0 L 212.9 602.5 L 390.0 396.5 L 280.9 396.5 A 68 68 0 0 1 212.9 328.5 Z" fill="url(#al_baseGrad)"/>
+      <path d="M 255.0 552.0 A 38 38 0 0 0 286.0 612.0 L 310.0 612.0 L 310.0 594.0 L 286.0 594.0 A 26 26 0 0 1 268.0 552.0 Z" fill="url(#al_botShad)"/>
+      <path d="M 390.0 396.5 L 474.2 402.8 L 302.5 602.5 L 286.0 602.5 A 30 30 0 0 1 263.2 553.0 L 390.0 396.5 Z" fill="url(#al_diagGrad)"/>
+      <path d="M 388.0 394.0 L 404.0 394.0 A 42 42 0 0 1 440.0 446.0 L 426.0 462.0 A 42 42 0 0 0 388.0 416.0 Z" fill="url(#al_foldShad)"/>
+      <path d="M 212.9 328.5 L 440.1 328.5 A 45 45 0 0 1 474.2 402.8 L 436.0 447.2 A 38 38 0 0 0 403.5 396.5 L 280.9 396.5 A 68 68 0 0 1 212.9 328.5 Z" fill="url(#al_zTopGrad)"/>
+    </g>
+    
+    <path d="M 520.5 329.0 L 540.0 329.0 A 48 48 0 0 1 588.0 377.0 L 588.0 580.5 A 22 22 0 0 0 610.0 602.5 L 718.8 602.5 A 67.5 67.5 0 0 1 786.3 670.0 L 568.5 670.0 A 48 48 0 0 1 520.5 622.0 Z" fill="url(#al_baseGrad)"/>
+    <path d="M 728 329.3 Q 735.64 354.86 761.2 362.5 Q 735.64 370.14 728 395.7 Q 720.36 370.14 694.8 362.5 Q 720.36 354.86 728 329.3 Z" fill="url(#al_sparkGrad)"/>
+    </g>
+  <g class="zl-dark" transform="translate(-132.60 -132.32) scale(0.77782)">
+    <g clip-path="url(#ad_zClip)">
+      <path d="M 212.9 328.5 L 440.1 328.5 A 45 45 0 0 1 474.2 402.8 L 302.5 602.5 L 418.8 602.5 A 67.5 67.5 0 0 1 486.3 670.0 L 212.9 670.0 L 212.9 602.5 L 390.0 396.5 L 280.9 396.5 A 68 68 0 0 1 212.9 328.5 Z" fill="url(#ad_baseGrad)"/>
+      <path d="M 255.0 552.0 A 38 38 0 0 0 286.0 612.0 L 310.0 612.0 L 310.0 594.0 L 286.0 594.0 A 26 26 0 0 1 268.0 552.0 Z" fill="url(#ad_botShad)"/>
+      <path d="M 390.0 396.5 L 474.2 402.8 L 302.5 602.5 L 286.0 602.5 A 30 30 0 0 1 263.2 553.0 L 390.0 396.5 Z" fill="url(#ad_diagGrad)"/>
+      <path d="M 388.0 394.0 L 404.0 394.0 A 42 42 0 0 1 440.0 446.0 L 426.0 462.0 A 42 42 0 0 0 388.0 416.0 Z" fill="url(#ad_foldShad)"/>
+      <path d="M 212.9 328.5 L 440.1 328.5 A 45 45 0 0 1 474.2 402.8 L 436.0 447.2 A 38 38 0 0 0 403.5 396.5 L 280.9 396.5 A 68 68 0 0 1 212.9 328.5 Z" fill="url(#ad_zTopGrad)"/>
+    </g>
+    <path d="M 212.9 328.5 L 440.1 328.5 A 45 45 0 0 1 474.2 402.8 L 302.5 602.5 L 418.8 602.5 A 67.5 67.5 0 0 1 486.3 670.0 L 212.9 670.0 L 212.9 602.5 L 390.0 396.5 L 280.9 396.5 A 68 68 0 0 1 212.9 328.5 Z" fill="none" stroke="url(#ad_rimL)" stroke-width="2.2"/>
+    <path d="M 520.5 329.0 L 540.0 329.0 A 48 48 0 0 1 588.0 377.0 L 588.0 580.5 A 22 22 0 0 0 610.0 602.5 L 718.8 602.5 A 67.5 67.5 0 0 1 786.3 670.0 L 568.5 670.0 A 48 48 0 0 1 520.5 622.0 Z" fill="url(#ad_baseGrad)" stroke="url(#ad_rimL)" stroke-width="2.2"/>
+    <path d="M 728 329.3 Q 735.64 354.86 761.2 362.5 Q 735.64 370.14 728 395.7 Q 720.36 370.14 694.8 362.5 Q 720.36 354.86 728 329.3 Z" fill="url(#ad_sparkGrad)"/>
+    </g>
+</svg>

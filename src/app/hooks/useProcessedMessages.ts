@@ -2,7 +2,11 @@
 
 import { useMemo } from "react";
 import type { Message } from "@langchain/langgraph-sdk";
-import type { TestCaseSuiteArtifact, ToolCall } from "@/app/types/types";
+import type {
+  PrdCleanArtifact,
+  TestCaseSuiteArtifact,
+  ToolCall,
+} from "@/app/types/types";
 import { extractStringFromMessageContent } from "@/app/utils/utils";
 import { useChatContext } from "@/providers/ChatProvider";
 
@@ -103,13 +107,19 @@ export function useProcessedMessages(): ProcessedMessage[] {
           }
           const rawArtifact = message.artifact as
             | TestCaseSuiteArtifact
+            | PrdCleanArtifact
             | undefined;
           const artifact =
             rawArtifact?.type === "test_case_suite"
               ? rawArtifact
               : undefined;
+          const prdArtifact =
+            rawArtifact?.type === "prd_clean_result"
+              ? rawArtifact
+              : undefined;
           const liveTimeline = activityTimelines[toolCallId];
-          const persistedTimeline = artifact?.timeline;
+          const persistedTimeline =
+            artifact?.timeline ?? prdArtifact?.timeline;
           const timeline =
             liveTimeline?.length &&
             (!persistedTimeline ||
@@ -122,6 +132,7 @@ export function useProcessedMessages(): ProcessedMessage[] {
             status: "completed" as const,
             result: extractStringFromMessageContent(message),
             artifact,
+            prdArtifact,
             progress: documentProgress[toolCallId],
             timeline,
             distribution: liveDistribution ?? artifact?.distribution,

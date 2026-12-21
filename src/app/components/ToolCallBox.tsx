@@ -12,6 +12,8 @@ import {
   Download,
   FileSpreadsheet,
   PanelRightOpen,
+  Brain,
+  Sparkles,
 } from "lucide-react";
 import { useChatContext } from "@/providers/ChatProvider";
 import {
@@ -19,10 +21,18 @@ import {
   ActionRequest,
   ReviewConfig,
   DocumentQuestionProgress,
+  PrdCleanArtifact,
+  PrdCleanProgress,
   TestCaseSuiteArtifact,
 } from "@/app/types/types";
 import { cn } from "@/lib/utils";
-import { testSuiteDownloadUrl } from "@/app/utils/documentApi";
+import {
+  prdCleanDownloadUrl,
+  testSuiteDownloadUrl,
+} from "@/app/utils/documentApi";
+import { getSkillDisplayName, isSuiteToolCall } from "@/app/utils/skills";
+import type { SuiteViewMode } from "@/app/components/TestCaseResultCard";
+import { QualityScoreBadge } from "@/app/components/TestCaseResultCard";
 import { LoadExternalComponent } from "@langchain/langgraph-sdk/react-ui";
 import { ToolApprovalInterrupt } from "@/app/components/ToolApprovalInterrupt";
 import { RunProgress } from "@/app/components/RunProgress";
@@ -44,7 +54,7 @@ const QUESTION_LABELS: Record<string, string> = {
 const QUESTION_HINT =
   "首次解析要做版面和 OCR 识别，通常 1–2 分钟；同一份文件再次提问会直接复用缓存。";
 
-const FAILURE_PREFIX = /^(文档问答失败|生成失败)/;
+const FAILURE_PREFIX = /^(文档问答失败|生成失败|PRD 清洗失败|PRD 拆分失败)/;
 
 function isFailureResult(result?: string): boolean {
   return typeof result === "string" && FAILURE_PREFIX.test(result.trim());
@@ -85,58 +95,113 @@ function DocumentQuestionStatus({
   );
 }
 
-function SuiteSummaryBar({
+export function SuiteSummaryBar({
   artifact,
   toolCallId,
   onOpenSuite,
+  onOpenMindmap,
+  className,
 }: {
   artifact: TestCaseSuiteArtifact;
   toolCallId: string;
-  onOpenSuite?: (toolCallId: string) => void;
+  onOpenSuite?: (toolCallId: string, mode?: SuiteViewMode) => void;
+  onOpenMindmap?: () => void;
+  className?: string;
 }) {
   const { deploymentUrl } = useChatContext();
+  const appliedSkills = Array.from(
+    new Set(artifact.applied_skills ?? [])
+  ).filter((name) => typeof name === "string" && name.trim().length > 0);
+  const openMindmap = () => {
+    if (onOpenMindmap) {
+      onOpenMindmap();
+      return;
+    }
+    onOpenSuite?.(toolCallId, "xmind");
+  };
   return (
-    <div className="flex min-h-10 w-full items-center justify-between gap-2 rounded-lg border border-border bg-card px-3 py-1.5">
-      <div className="flex min-w-0 flex-1 items-center gap-2 text-xs">
-        <FileSpreadsheet
-          size={14}
-          className="shrink-0 text-primary"
-        />
-        <span
-          className="truncate font-medium text-foreground"
-          title={artifact.title}
-        >
-          {artifact.title}
-        </span>
-        <span className="hidden shrink-0 text-muted-foreground sm:inline">
-          · {artifact.point_count} 测试点 · {artifact.case_count} 用例 ·{" "}
-          {artifact.question_count} 待澄清
-        </span>
-        <span className="shrink-0 text-muted-foreground sm:hidden">
-          · {artifact.case_count} 用例
-        </span>
-      </div>
-      <div className="flex shrink-0 items-center gap-1.5">
-        {onOpenSuite && (
-          <button
-            type="button"
-            onClick={() => onOpenSuite(toolCallId)}
-            className="inline-flex h-7 items-center gap-1 rounded-md border border-border bg-card px-2 text-xs font-medium text-foreground transition-colors hover:bg-accent"
+    <div
+      className={cn(
+        "flex w-full flex-col rounded-lg border border-border bg-card",
+        className
+      )}
+    >
+      <div className="flex min-h-10 w-full items-center justify-between gap-2 px-3 py-1.5">
+        <div className="flex min-w-0 flex-1 items-center gap-2 text-xs">
+          <FileSpreadsheet
+            size={14}
+            className="shrink-0 text-[hsl(var(--primary))]"
+          />
+          <span
+            className="truncate font-medium text-foreground"
+            title={artifact.title}
           >
-            <PanelRightOpen size={13} />
-            在右侧查看
-          </button>
-        )}
-        <a
-          href={testSuiteDownloadUrl(deploymentUrl, artifact.suite_id, "xlsx")}
-          download
-          title="下载 Excel（JSON / Markdown 可在右侧结果套件中下载）"
-          className="inline-flex h-7 items-center gap-1 rounded-md bg-primary px-2 text-xs font-medium text-primary-foreground transition-opacity hover:opacity-90"
-        >
-          <Download size={13} />
-          下载
-        </a>
+            {artifact.title}
+          </span>
+          <span className="hidden shrink-0 text-muted-foreground sm:inline">
+            · {artifact.point_count} 测试点 · {artifact.case_count} 用例 ·{" "}
+            {artifact.question_count} 待澄清
+          </span>
+          <span className="shrink-0 text-muted-foreground sm:hidden">
+            · {artifact.case_count} 用例
+          </span>
+          {artifact.audit_summary && (
+            <QualityScoreBadge summary={artifact.audit_summary} />
+          )}
+        </div>
+        <div className="flex shrink-0 items-center gap-1.5">
+          {onOpenSuite && (
+            <button
+              type="button"
+              onClick={openMindmap}
+              className="inline-flex h-7 items-center gap-1 rounded-md border border-border bg-card px-2 text-xs font-medium text-foreground transition-colors hover:bg-accent"
+              title="在右侧以脑图方式预览"
+            >
+              <Brain size={13} className="text-[hsl(var(--primary))]" />
+              脑图预览
+            </button>
+          )}
+          {onOpenSuite && (
+            <button
+              type="button"
+              onClick={() => onOpenSuite(toolCallId, "list")}
+              className="inline-flex h-7 items-center gap-1 rounded-md border border-border bg-card px-2 text-xs font-medium text-foreground transition-colors hover:bg-accent"
+            >
+              <PanelRightOpen size={13} />
+              在右侧查看
+            </button>
+          )}
+          <a
+            href={testSuiteDownloadUrl(deploymentUrl, artifact.suite_id, "xlsx")}
+            download
+            title="下载 Excel（JSON / Markdown 可在右侧结果套件中下载）"
+            className="inline-flex h-7 items-center gap-1 rounded-md bg-primary px-2 text-xs font-medium text-primary-foreground transition-opacity hover:opacity-90"
+          >
+            <Download size={13} />
+            下载
+          </a>
+        </div>
       </div>
+      {appliedSkills.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5 border-t border-border/60 px-3 py-1.5 text-[11px] text-muted-foreground">
+          <span className="inline-flex items-center gap-1 font-medium">
+            <Sparkles
+              size={11}
+              className="text-[hsl(var(--primary))]"
+            />
+            生效技能
+          </span>
+          {appliedSkills.map((name) => (
+            <span
+              key={name}
+              title={name}
+              className="inline-flex items-center rounded-full border border-[hsl(var(--primary)/0.2)] bg-[hsl(var(--primary)/0.06)] px-2 py-0.5 leading-none text-[hsl(var(--primary))]"
+            >
+              {getSkillDisplayName(name)}
+            </span>
+          ))}
+        </div>
+      )}
     </div>
   );
 }
@@ -151,7 +216,9 @@ interface ToolCallBoxProps {
   onResume?: (value: any) => void;
   isLoading?: boolean;
   hasAnswerStarted?: boolean;
-  onOpenSuite?: (toolCallId: string) => void;
+  onOpenSuite?: (toolCallId: string, mode?: SuiteViewMode) => void;
+  /** 由对话轮次统一渲染交付物卡片时，隐藏就地渲染的 SuiteSummaryBar */
+  hideSuiteSummary?: boolean;
 }
 
 export const ToolCallBox = React.memo<ToolCallBoxProps>(
@@ -166,12 +233,14 @@ export const ToolCallBox = React.memo<ToolCallBoxProps>(
     isLoading,
     hasAnswerStarted,
     onOpenSuite,
+    hideSuiteSummary = false,
   }) => {
     const isDocumentQa = toolCall.name === "answer_document_question";
-    const isGenerate = toolCall.name === "generate_test_cases";
+    const isGenerate = isSuiteToolCall(toolCall);
+    const isCleanPrd = toolCall.name === "clean_prd";
     const [isExpanded, setIsExpanded] = useState(() => {
       if (uiComponent || actionRequest) return true;
-      if (toolCall.name === "generate_test_cases") return false;
+      if (isGenerate || isCleanPrd) return false;
       if (!isDocumentQa) return false;
       const rawStatus = toolCall.status ?? "pending";
       return rawStatus !== "completed" || isFailureResult(toolCall.result);
@@ -279,7 +348,7 @@ export const ToolCallBox = React.memo<ToolCallBoxProps>(
               status={status}
             />
           )}
-          {toolCall.artifact ? (
+          {!hideSuiteSummary && toolCall.artifact ? (
             <SuiteSummaryBar
               artifact={toolCall.artifact}
               toolCallId={toolCall.id}
@@ -299,6 +368,43 @@ export const ToolCallBox = React.memo<ToolCallBoxProps>(
               result={result}
               status={status}
             />
+          ) : null}
+        </div>
+      );
+    }
+
+    if (isCleanPrd) {
+      const events = toolCall.timeline ?? toolCall.prdArtifact?.timeline ?? [];
+      const prdProgress =
+        toolCall.progress?.type === "prd_clean_progress"
+          ? toolCall.progress
+          : undefined;
+      const isRunning =
+        status === "pending" || events.some((event) => event.status === "running");
+      const activeRunning =
+        isRunning &&
+        status !== "completed" &&
+        status !== "error" &&
+        status !== "interrupted";
+      return (
+        <div className="w-full space-y-1.5 py-0.5">
+          {(events.length > 0 || activeRunning) && (
+            <ExecutionTimeline
+              events={events}
+              isRunning={activeRunning}
+              hasAnswerStarted={hasAnswerStarted}
+              totalElapsedMs={toolCall.prdArtifact?.total_elapsed_ms}
+              status={status}
+            />
+          )}
+          {activeRunning || status === "error" || status === "interrupted" ? (
+            <PrdCleanProgressCard
+              progress={prdProgress}
+              result={result}
+              status={status}
+            />
+          ) : toolCall.prdArtifact ? (
+            <PrdCleanSummaryBar artifact={toolCall.prdArtifact} />
           ) : null}
         </div>
       );
@@ -518,6 +624,132 @@ function ProgressLine({
           : undefined
       }
     />
+  );
+}
+
+const PRD_CLEAN_STEPS = [
+  { id: "converting", label: "拆页清洗" },
+  { id: "extracting", label: "并发提取" },
+  { id: "auditing", label: "跨页质检" },
+  { id: "complete", label: "生成结果" },
+];
+
+function mapPrdStage(stage?: PrdCleanProgress["stage"]): string | undefined {
+  if (!stage) return undefined;
+  if (stage === "preparing" || stage === "converting" || stage === "cleaning" || stage === "parsed") {
+    return "converting";
+  }
+  return stage;
+}
+
+function prdCleanLabel(progress?: PrdCleanProgress): string {
+  if (!progress) return "正在准备 PRD 清洗任务";
+  switch (progress.stage) {
+    case "preparing":
+    case "converting":
+    case "cleaning":
+      return "正在拆页与粗清洗";
+    case "parsed":
+      return progress.kept_count
+        ? `拆页完成（保留 ${progress.kept_count}/${progress.page_count ?? progress.kept_count} 页），启动并发提取`
+        : "拆页完成，准备逐页提取";
+    case "extracting": {
+      const counter =
+        progress.total && progress.total > 0
+          ? `（${progress.completed ?? 0}/${progress.total} 页）`
+          : "";
+      return `正在并发逐页提取${counter}`;
+    }
+    case "auditing":
+      return "正在跨页质检并并行生成成稿与疑点";
+    case "complete":
+      return "PRD 清洗已完成";
+    case "failed":
+      return "PRD 清洗失败";
+    default:
+      return "正在清洗 PRD 文档";
+  }
+}
+
+function PrdCleanProgressCard({
+  progress,
+  result,
+  status,
+}: {
+  progress?: PrdCleanProgress;
+  result?: string;
+  status: ToolCall["status"];
+}) {
+  const errorText =
+    result && /^(PRD 清洗失败|PRD 拆分失败)/.test(result.trim())
+      ? result
+      : undefined;
+  return (
+    <RunProgress
+      steps={PRD_CLEAN_STEPS}
+      stage={mapPrdStage(progress?.stage)}
+      status={status}
+      label={prdCleanLabel(progress)}
+      runningLabel="PRD 清洗"
+      detail={progress?.detail}
+      cached={Boolean(progress?.cached)}
+      elapsedSeconds={
+        typeof progress?.elapsed_ms === "number"
+          ? Math.floor(progress.elapsed_ms / 1000)
+          : undefined
+      }
+      errorText={errorText}
+    />
+  );
+}
+
+function PrdCleanSummaryBar({ artifact }: { artifact: PrdCleanArtifact }) {
+  const { deploymentUrl } = useChatContext();
+  const tags = artifact.tag_counts ?? {};
+  const flagged =
+    (tags.NOT_DEVELOPED ?? 0) +
+    (tags.SUSPECT_BUG ?? 0) +
+    (tags.ENTRY_ONLY ?? 0);
+  const elapsedSec =
+    typeof artifact.total_elapsed_ms === "number"
+      ? (artifact.total_elapsed_ms / 1000).toFixed(1)
+      : null;
+
+  return (
+    <div className="flex w-full flex-col rounded-lg border border-border bg-card">
+      <div className="flex min-h-10 w-full flex-wrap items-center justify-between gap-2 px-3 py-1.5">
+        <div className="flex min-w-0 flex-1 items-center gap-2 text-xs">
+          <Sparkles
+            size={14}
+            className="shrink-0 text-[hsl(var(--primary))]"
+          />
+          <span
+            className="truncate font-medium text-foreground"
+            title={artifact.filename}
+          >
+            {artifact.filename}
+          </span>
+          <span className="shrink-0 text-muted-foreground">
+            · {artifact.kept_count}/{artifact.page_count} 页 · {artifact.item_count} 条需求
+            {elapsedSec ? ` · ${elapsedSec}s` : ""}
+          </span>
+          {flagged > 0 && (
+            <span className="shrink-0 rounded-full border border-amber-500/25 bg-amber-500/10 px-2 py-0.5 text-[11px] font-medium text-[color:var(--color-warning)]">
+              {flagged} 项高危疑点
+            </span>
+          )}
+        </div>
+        <a
+          href={prdCleanDownloadUrl(deploymentUrl, artifact.job_id, "md")}
+          download
+          className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md bg-primary px-2 text-xs font-medium text-primary-foreground transition-opacity hover:opacity-90"
+          title="下载清洗版 Markdown"
+        >
+          <Download size={13} />
+          下载 .md
+        </a>
+      </div>
+    </div>
   );
 }
 

@@ -9,12 +9,15 @@ import React, {
   Suspense,
 } from "react";
 import { useQueryState } from "nuqs";
+import { toast } from "sonner";
 import { getConfig, saveConfig, StandaloneConfig } from "@/lib/config";
+import { getAgentMeta } from "@/lib/agents";
 import { ConfigDialog } from "@/app/components/ConfigDialog";
 import { Button } from "@/components/ui/button";
 import { Assistant } from "@langchain/langgraph-sdk";
 import { ClientProvider, useClient } from "@/providers/ClientProvider";
-import { Settings, MessagesSquare, SquarePen, PanelRight } from "lucide-react";
+import { Menu, PanelLeftOpen, PanelRight } from "lucide-react";
+import type { ActiveDocument } from "@/app/types/types";
 import {
   ResizableHandle,
   ResizablePanel,
@@ -22,7 +25,7 @@ import {
 } from "@/components/ui/resizable";
 import type { ImperativePanelHandle } from "react-resizable-panels";
 import type { SuiteViewMode } from "@/app/components/TestCaseResultCard";
-import { ThreadList } from "@/app/components/ThreadList";
+import { WorkspaceSidebar } from "@/app/components/WorkspaceSidebar";
 import { ChatProvider, useChatContext } from "@/providers/ChatProvider";
 import { ChatInterface } from "@/app/components/ChatInterface";
 import { useProcessedMessages } from "@/app/hooks/useProcessedMessages";
@@ -30,46 +33,59 @@ import {
   RightWorkbenchPanel,
   type WorkbenchTab,
 } from "@/app/components/RightWorkbenchPanel";
+import { extractStringFromMessageContent } from "@/app/utils/utils";
+import { isPinnedSkillMessage } from "@/app/utils/skills";
+import { cn } from "@/lib/utils";
 
 interface WorkspaceShellProps {
-  config: StandaloneConfig;
   assistant: Assistant | null;
-  sidebar: string | null;
+  activeAgentId: string;
   hasThreadId: boolean;
   interruptCount: number;
-  onOpenSidebar: () => void;
-  onCloseSidebar: () => void;
   onThreadSelect: (id: string) => Promise<void> | void;
   onNewThread: () => Promise<void> | void;
   onMutateReady: (fn: () => void) => void;
   onInterruptCountChange: (count: number) => void;
   onOpenConfig: () => void;
+  onSelectAgent: (agentId: string) => void;
+  activeThreadTitle: string | null;
+  onActiveThreadTitleChange: (title: string | null) => void;
 }
 
 function WorkspaceShell({
-  config,
   assistant,
-  sidebar,
+  activeAgentId,
   hasThreadId,
   interruptCount,
-  onOpenSidebar,
-  onCloseSidebar,
   onThreadSelect,
   onNewThread,
   onMutateReady,
   onInterruptCountChange,
   onOpenConfig,
+  onSelectAgent,
+  activeThreadTitle,
+  onActiveThreadTitleChange,
 }: WorkspaceShellProps) {
   const {
+    documentProgress,
     activityTimelines,
     taskDistributions,
     todos,
     isLoading,
+    sendMessage,
   } = useChatContext();
   const processedMessages = useProcessedMessages();
+  const [threadId] = useQueryState("threadId");
+  const [, setThreadId] = useQueryState("threadId");
 
+  const activeAgent = getAgentMeta(activeAgentId);
+
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [mobileOpen, setMobileOpen] = useState(false);
   const [workbenchOpen, setWorkbenchOpen] = useState(false);
-  const [activeTab, setActiveTab] = useState<WorkbenchTab>("distribution");
+  const [activeTab, setActiveTab] = useState<WorkbenchTab>(
+    (activeAgent.tabs[0]?.id as WorkbenchTab) ?? "progress"
+  );
   const [selectedToolCallId, setSelectedToolCallId] = useState<string | null>(
     null
   );
@@ -79,11 +95,14 @@ function WorkspaceShell({
   const workbenchPanelRef = useRef<ImperativePanelHandle>(null);
   const prevWorkbenchSizeRef = useRef(34);
   const xmindWidenedRef = useRef(false);
+  const autoCollapsedSidebarRef = useRef(false);
+  const prevXmindActiveRef = useRef(false);
 
+  // pinned_skill 通知消息不算作用户轮次，避免新会话首轮 Pin 技能后面包屑/轮次判断错乱
   const roundKey = useMemo(() => {
     for (let index = processedMessages.length - 1; index >= 0; index--) {
       const message = processedMessages[index].message;
-      if (message.type === "human") {
+      if (message.type === "human" && !isPinnedSkillMessage(message)) {
         return String(message.id ?? `human-${index}`);
       }
     }
@@ -93,7 +112,8 @@ function WorkspaceShell({
   const currentRoundToolCallIds = useMemo(() => {
     let lastHumanIndex = -1;
     for (let index = processedMessages.length - 1; index >= 0; index--) {
-      if (processedMessages[index].message.type === "human") {
+      const message = processedMessages[index].message;
+      if (message.type === "human" && !isPinnedSkillMessage(message)) {
         lastHumanIndex = index;
         break;
       }
@@ -116,7 +136,8 @@ function WorkspaceShell({
     const hasLiveEvent = currentRoundToolCallIds.some(
       (id) =>
         (activityTimelines[id]?.length ?? 0) > 0 ||
-        Boolean(taskDistributions[id])
+        Boolean(taskDistributions[id]) ||
+        documentProgress[id]?.type === "prd_clean_progress"
     );
     if (hasLiveEvent) return true;
     return Boolean(isLoading && todos.length > 0);
@@ -125,21 +146,54 @@ function WorkspaceShell({
     currentRoundToolCallIds,
     activityTimelines,
     taskDistributions,
+    documentProgress,
     isLoading,
     todos.length,
   ]);
 
+  // 历史会话列表回调的标题缺失时，回退到当前会话第一条用户消息
+  const fallbackThreadTitle = useMemo(() => {
+    const firstHuman = processedMessages.find(
+      (entry) =>
+        entry.message.type === "human" && !isPinnedSkillMessage(entry.message)
+    );
+    if (!firstHuman) return null;
+    const text = extractStringFromMessageContent(firstHuman.message).trim();
+    return text ? text.slice(0, 50) : null;
+  }, [processedMessages]);
+  const displayThreadTitle = activeThreadTitle ?? fallbackThreadTitle;
+
   useEffect(() => {
     setSelectedToolCallId(null);
-  }, [roundKey]);
+    setSuiteViewMode("list");
+  }, [threadId]);
+
+  // 切换智能体时，右侧面板重置为该智能体的第一个 Tab
+  useEffect(() => {
+    const firstTab = getAgentMeta(activeAgentId).tabs[0]?.id as
+      | WorkbenchTab
+      | undefined;
+    setActiveTab(firstTab ?? "progress");
+  }, [activeAgentId]);
 
   useEffect(() => {
     if (!roundKey) return;
     if (dismissedRoundRef.current === roundKey) return;
     if (!hasCurrentRoundSignal) return;
     setWorkbenchOpen(true);
-    setActiveTab("distribution");
-  }, [roundKey, hasCurrentRoundSignal]);
+    const tabs = getAgentMeta(activeAgentId).tabs;
+    setActiveTab((current) =>
+      tabs.some((tab) => tab.id === current)
+        ? current
+        : ((tabs[0]?.id as WorkbenchTab) ?? "progress")
+    );
+  }, [roundKey, hasCurrentRoundSignal, activeAgentId]);
+
+  const isXmindActive =
+    workbenchOpen &&
+    activeAgent.id === "agent" &&
+    activeTab === "suite" &&
+    suiteViewMode === "xmind";
 
   useEffect(() => {
     const panel = workbenchPanelRef.current;
@@ -153,7 +207,7 @@ function WorkspaceShell({
         prevWorkbenchSizeRef.current = panel.getSize();
         xmindWidenedRef.current = true;
       }
-      const targetSize = sidebar ? 52 : 62;
+      const targetSize = sidebarCollapsed ? 62 : 52;
       if (Math.abs(panel.getSize() - targetSize) > 0.25) {
         panel.resize(targetSize);
       }
@@ -163,7 +217,33 @@ function WorkspaceShell({
       panel.resize(prevWorkbenchSizeRef.current);
       xmindWidenedRef.current = false;
     }
-  }, [activeTab, sidebar, suiteViewMode, workbenchOpen]);
+  }, [activeTab, sidebarCollapsed, suiteViewMode, workbenchOpen]);
+
+  // 进入脑图视图时，自动把桌面端左侧栏收起为 60px 图标轨
+  useEffect(() => {
+    const wasActive = prevXmindActiveRef.current;
+    prevXmindActiveRef.current = isXmindActive;
+    if (!isXmindActive || wasActive || sidebarCollapsed) return;
+    autoCollapsedSidebarRef.current = true;
+    setSidebarCollapsed(true);
+    toast.info("已切换脑图视图并自动收起左侧栏", {
+      action: {
+        label: "恢复",
+        onClick: () => {
+          autoCollapsedSidebarRef.current = false;
+          setSidebarCollapsed(false);
+        },
+      },
+    });
+  }, [isXmindActive, sidebarCollapsed]);
+
+  // 切回列表 / 其他 Tab、关闭面板或切换智能体时，恢复被自动收起的左侧栏
+  useEffect(() => {
+    if (!autoCollapsedSidebarRef.current) return;
+    if (isXmindActive) return;
+    autoCollapsedSidebarRef.current = false;
+    setSidebarCollapsed(false);
+  }, [isXmindActive]);
 
   const handleCloseWorkbench = useCallback(() => {
     setWorkbenchOpen(false);
@@ -172,11 +252,45 @@ function WorkspaceShell({
     }
   }, [roundKey]);
 
-  const handleOpenSuite = useCallback((toolCallId: string) => {
-    setSelectedToolCallId(toolCallId);
-    setActiveTab("suite");
-    setWorkbenchOpen(true);
-  }, []);
+  /** PRD 清洗「一键送去生成」：切到用例生成智能体 + 新会话 + 预挂载清洗版文档 */
+  const [pendingDocument, setPendingDocument] =
+    useState<ActiveDocument | null>(null);
+  const handlePromotePrdToDocument = useCallback(
+    async (document: ActiveDocument) => {
+      setPendingDocument(document);
+      onSelectAgent("agent");
+      await setThreadId(null);
+      setWorkbenchOpen(false);
+    },
+    [onSelectAgent, setThreadId]
+  );
+
+  /** 结果套件「深度评审 / 测试报告」：当前会话直接发送指令并自动 Pin 对应技能 */
+  const handleSuiteQuickAction = useCallback(
+    (kind: "review" | "report") => {
+      if (activeAgentId !== "agent" || isLoading) return;
+      const prompt =
+        kind === "review"
+          ? "请评审当前测试套件的质量并给出补漏建议"
+          : "请基于当前测试套件输出一份提测准入测试报告";
+      sendMessage(
+        prompt,
+        undefined,
+        kind === "review" ? ["qa-suite-review"] : ["qa-test-report"]
+      );
+    },
+    [activeAgentId, isLoading, sendMessage]
+  );
+
+  const handleOpenSuite = useCallback(
+    (toolCallId: string, mode: SuiteViewMode = "list") => {
+      setSelectedToolCallId(toolCallId);
+      setSuiteViewMode(mode);
+      setActiveTab("suite");
+      setWorkbenchOpen(true);
+    },
+    []
+  );
 
   const isTaskRunning = useMemo(() => {
     if (isLoading) return true;
@@ -196,175 +310,203 @@ function WorkspaceShell({
     taskDistributions,
   ]);
 
+  const AgentIcon = activeAgent.icon;
+
   return (
-    <div className="flex h-screen flex-col">
-      <header className="flex h-16 items-center justify-between border-b border-border px-6">
-        <div className="flex items-center gap-4">
-          <h1 className="text-xl font-semibold">Deep Agent 控制台</h1>
-          {!sidebar && (
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={onOpenSidebar}
-              className="rounded-md border border-border bg-card p-3 text-foreground hover:bg-accent"
+    <div className="flex h-screen overflow-hidden">
+      <WorkspaceSidebar
+        activeAgentId={activeAgentId}
+        activeAgentName={activeAgent.name}
+        collapsed={sidebarCollapsed}
+        onToggleCollapsed={() => setSidebarCollapsed((value) => !value)}
+        mobileOpen={mobileOpen}
+        onCloseMobile={() => setMobileOpen(false)}
+        connected={Boolean(assistant)}
+        hasThreadId={hasThreadId}
+        interruptCount={interruptCount}
+        onSelectAgent={onSelectAgent}
+        onNewThread={async () => {
+          await onNewThread();
+          setMobileOpen(false);
+        }}
+        onOpenConfig={onOpenConfig}
+        onThreadSelect={(id) => {
+          void onThreadSelect(id);
+          setMobileOpen(false);
+        }}
+        onMutateReady={onMutateReady}
+        onInterruptCountChange={onInterruptCountChange}
+        onActiveThreadTitleChange={onActiveThreadTitleChange}
+        onThreadDeleted={(id) => {
+          // 删除的是当前打开的会话时，回到空态页
+          if (threadId === id) {
+            void setThreadId(null);
+          }
+        }}
+      />
+
+      <main className="relative flex min-w-0 flex-1 flex-col bg-card">
+        {/* 极简上下文栏 */}
+        <header className="flex h-12 shrink-0 items-center justify-between gap-3 border-b border-border bg-card px-3 sm:px-4">
+          <div className="flex min-w-0 items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setMobileOpen(true)}
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-accent hover:text-foreground md:hidden"
+              aria-label="打开导航"
+              title="打开导航"
             >
-              <MessagesSquare className="mr-2 h-4 w-4" />
-              会话列表
-              {interruptCount > 0 && (
-                <span className="ml-2 inline-flex min-h-4 min-w-4 items-center justify-center rounded-full bg-destructive px-1 text-[10px] text-destructive-foreground">
-                  {interruptCount}
-                </span>
+              <Menu size={17} />
+            </button>
+            <button
+              type="button"
+              onClick={() => setSidebarCollapsed(false)}
+              className={cn(
+                "hidden h-8 w-8 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-accent hover:text-foreground md:flex",
+                !sidebarCollapsed && "md:hidden"
               )}
-            </Button>
-          )}
-        </div>
-        <div className="flex items-center gap-2">
-          <div className="text-sm text-muted-foreground">
-            <span className="font-medium">智能体：</span>{" "}
-            {config.assistantId}
+              aria-label="展开侧栏"
+              title="展开侧栏"
+            >
+              <PanelLeftOpen size={16} />
+            </button>
+            <nav
+              className="flex min-w-0 items-center gap-1.5 text-[13px]"
+              aria-label="当前位置"
+            >
+              <AgentIcon
+                size={14}
+                className="shrink-0 text-[hsl(var(--primary))]"
+              />
+              <span className="shrink-0 text-muted-foreground">
+                {activeAgent.name}
+              </span>
+              <span className="shrink-0 text-muted-foreground/50">/</span>
+              <span className="truncate font-medium text-foreground">
+                {displayThreadTitle || "新会话"}
+              </span>
+            </nav>
           </div>
-          <Button
-            variant="outline"
-            size="sm"
+          <button
+            type="button"
             onClick={() =>
               workbenchOpen ? handleCloseWorkbench() : setWorkbenchOpen(true)
             }
             aria-pressed={workbenchOpen}
-            className="relative border-border bg-card text-foreground hover:bg-accent hover:text-accent-foreground"
+            className={cn(
+              "relative inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-border px-3 text-[13px] font-medium transition-colors",
+              workbenchOpen
+                ? "bg-accent text-foreground"
+                : "bg-card text-foreground hover:bg-accent"
+            )}
           >
-            <PanelRight className="mr-2 h-4 w-4" />
-            任务面板
+            <PanelRight size={15} />
+            <span className="hidden sm:inline">任务面板</span>
             {isTaskRunning && (
-              <span className="ml-2 inline-flex h-2 w-2 shrink-0">
+              <span className="relative ml-0.5 inline-flex h-2 w-2 shrink-0">
                 <span className="absolute inline-flex h-2 w-2 animate-ping rounded-full bg-emerald-500 opacity-60" />
                 <span className="relative inline-flex h-2 w-2 rounded-full bg-emerald-500" />
               </span>
             )}
-          </Button>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={onOpenConfig}
-            className="border-border bg-card text-foreground hover:bg-accent hover:text-accent-foreground"
+          </button>
+        </header>
+
+        <div className="relative min-h-0 flex-1">
+          <ResizablePanelGroup
+            direction="horizontal"
+            autoSaveId="standalone-chat-v2"
           >
-            <Settings className="mr-2 h-4 w-4" />
-            设置
-          </Button>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={onNewThread}
-            disabled={!hasThreadId}
-            className="border-[#2F6868] bg-[#2F6868] text-white hover:bg-[#2F6868]/80"
-          >
-            <SquarePen className="mr-2 h-4 w-4" />
-            新会话
-          </Button>
+            <ResizablePanel
+              id="chat"
+              className="relative flex min-w-[360px] flex-col bg-card"
+              order={1}
+            >
+              <ChatInterface
+                agent={activeAgent}
+                assistant={assistant}
+                onOpenSuite={handleOpenSuite}
+                pendingDocument={pendingDocument}
+                onPendingDocumentConsumed={() => setPendingDocument(null)}
+              />
+            </ResizablePanel>
+
+            {workbenchOpen && (
+              <>
+                <ResizableHandle />
+                <ResizablePanel
+                  ref={workbenchPanelRef}
+                  id="workbench"
+                  order={2}
+                  defaultSize={34}
+                  minSize={25}
+                  className="relative flex min-w-[320px] flex-col"
+                >
+                  <RightWorkbenchPanel
+                    agent={activeAgent}
+                    activeTab={activeTab}
+                    onTabChange={setActiveTab}
+                    onClose={handleCloseWorkbench}
+                    selectedToolCallId={selectedToolCallId}
+                    suiteViewMode={suiteViewMode}
+                    onSuiteViewModeChange={setSuiteViewMode}
+                    onPromotePrdToDocument={(document) =>
+                      void handlePromotePrdToDocument(document)
+                    }
+                    onSuiteQuickAction={handleSuiteQuickAction}
+                  />
+                </ResizablePanel>
+              </>
+            )}
+          </ResizablePanelGroup>
         </div>
-      </header>
-
-      <div className="flex-1 overflow-hidden">
-        <ResizablePanelGroup
-          direction="horizontal"
-          autoSaveId="standalone-chat"
-        >
-          {sidebar && (
-            <>
-              <ResizablePanel
-                id="thread-history"
-                order={1}
-                defaultSize={25}
-                minSize={20}
-                className="relative min-w-[380px]"
-              >
-                <ThreadList
-                  onThreadSelect={async (id) => {
-                    await onThreadSelect(id);
-                  }}
-                  onMutateReady={onMutateReady}
-                  onClose={onCloseSidebar}
-                  onInterruptCountChange={onInterruptCountChange}
-                />
-              </ResizablePanel>
-              <ResizableHandle />
-            </>
-          )}
-
-          <ResizablePanel
-            id="chat"
-            className="relative flex min-w-[360px] flex-col"
-            order={2}
-          >
-            <ChatInterface
-              assistant={assistant}
-              onOpenSuite={handleOpenSuite}
-            />
-          </ResizablePanel>
-
-          {workbenchOpen && (
-            <>
-              <ResizableHandle />
-              <ResizablePanel
-                ref={workbenchPanelRef}
-                id="workbench"
-                order={3}
-                defaultSize={34}
-                minSize={25}
-                className="relative flex min-w-[320px] flex-col"
-              >
-                <RightWorkbenchPanel
-                  activeTab={activeTab}
-                  onTabChange={setActiveTab}
-                  onClose={handleCloseWorkbench}
-                  selectedToolCallId={selectedToolCallId}
-                  onSuiteViewModeChange={setSuiteViewMode}
-                />
-              </ResizablePanel>
-            </>
-          )}
-        </ResizablePanelGroup>
-      </div>
+      </main>
     </div>
   );
 }
 
 interface HomePageInnerProps {
   config: StandaloneConfig;
+  activeAssistantId: string;
   configDialogOpen: boolean;
   setConfigDialogOpen: (open: boolean) => void;
   handleSaveConfig: (config: StandaloneConfig) => void;
+  onSelectAgent: (agentId: string) => void;
 }
 
 function HomePageInner({
   config,
+  activeAssistantId,
   configDialogOpen,
   setConfigDialogOpen,
   handleSaveConfig,
+  onSelectAgent,
 }: HomePageInnerProps) {
   const client = useClient();
   const [threadId, setThreadId] = useQueryState("threadId");
-  const [sidebar, setSidebar] = useQueryState("sidebar");
 
   const [mutateThreads, setMutateThreads] = useState<(() => void) | null>(null);
   const [interruptCount, setInterruptCount] = useState(0);
+  const [activeThreadTitle, setActiveThreadTitle] = useState<string | null>(
+    null
+  );
   const [assistant, setAssistant] = useState<Assistant | null>(null);
 
   const fetchAssistant = useCallback(async () => {
     const isUUID =
       /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
-        config.assistantId
+        activeAssistantId
       );
 
     if (isUUID) {
       // We should try to fetch the assistant directly with this UUID
       try {
-        const data = await client.assistants.get(config.assistantId);
+        const data = await client.assistants.get(activeAssistantId);
         setAssistant(data);
       } catch (error) {
         console.error("Failed to fetch assistant:", error);
         setAssistant({
-          assistant_id: config.assistantId,
-          graph_id: config.assistantId,
+          assistant_id: activeAssistantId,
+          graph_id: activeAssistantId,
           created_at: new Date().toISOString(),
           updated_at: new Date().toISOString(),
           config: {},
@@ -379,7 +521,7 @@ function HomePageInner({
         // We should try to list out the assistants for this graph, and then use the default one.
         // TODO: Paginate this search, but 100 should be enough for graph name
         const assistants = await client.assistants.search({
-          graphId: config.assistantId,
+          graphId: activeAssistantId,
           limit: 100,
         });
         const defaultAssistant = assistants.find(
@@ -395,21 +537,24 @@ function HomePageInner({
           error
         );
         setAssistant({
-          assistant_id: config.assistantId,
-          graph_id: config.assistantId,
+          assistant_id: activeAssistantId,
+          graph_id: activeAssistantId,
           created_at: new Date().toISOString(),
           updated_at: new Date().toISOString(),
           config: {},
           metadata: {},
           version: 1,
-          name: config.assistantId,
+          name: activeAssistantId,
           context: {},
         });
       }
     }
-  }, [client, config.assistantId]);
+  }, [client, activeAssistantId]);
 
+  // 切换智能体时先清空旧智能体，避免新会话复用旧的 assistant_id
   useEffect(() => {
+    setAssistant(null);
+    setActiveThreadTitle(null);
     fetchAssistant();
   }, [fetchAssistant]);
 
@@ -427,13 +572,10 @@ function HomePageInner({
         onHistoryRevalidate={() => mutateThreads?.()}
       >
         <WorkspaceShell
-          config={config}
           assistant={assistant}
-          sidebar={sidebar}
+          activeAgentId={activeAssistantId}
           hasThreadId={Boolean(threadId)}
           interruptCount={interruptCount}
-          onOpenSidebar={() => setSidebar("1")}
-          onCloseSidebar={() => setSidebar(null)}
           onThreadSelect={async (id) => {
             await setThreadId(id);
           }}
@@ -443,6 +585,9 @@ function HomePageInner({
           onMutateReady={(fn) => setMutateThreads(() => fn)}
           onInterruptCountChange={setInterruptCount}
           onOpenConfig={() => setConfigDialogOpen(true)}
+          onSelectAgent={onSelectAgent}
+          activeThreadTitle={activeThreadTitle}
+          onActiveThreadTitleChange={setActiveThreadTitle}
         />
       </ChatProvider>
     </>
@@ -453,6 +598,7 @@ function HomePageContent() {
   const [config, setConfig] = useState<StandaloneConfig | null>(null);
   const [configDialogOpen, setConfigDialogOpen] = useState(false);
   const [assistantId, setAssistantId] = useQueryState("assistantId");
+  const [, setThreadId] = useQueryState("threadId");
 
   // On mount, check for saved config, otherwise show config dialog
   useEffect(() => {
@@ -480,6 +626,23 @@ function HomePageContent() {
     setConfig(newConfig);
   }, []);
 
+  // URL 中的 assistantId 优先，其次回退到配置中的默认智能体
+  const activeAssistantId = assistantId || config?.assistantId || "agent";
+
+  // 切换智能体：更新 URL、清空旧 thread、同步默认配置
+  const handleSelectAgent = useCallback(
+    async (nextId: string) => {
+      if (!config || nextId === activeAssistantId) return;
+      await setAssistantId(nextId);
+      await setThreadId(null);
+      handleSaveConfig({
+        ...config,
+        assistantId: nextId,
+      });
+    },
+    [config, activeAssistantId, setAssistantId, setThreadId, handleSaveConfig]
+  );
+
   const langsmithApiKey =
     config?.langsmithApiKey || process.env.NEXT_PUBLIC_LANGSMITH_API_KEY || "";
 
@@ -493,7 +656,7 @@ function HomePageContent() {
         />
         <div className="flex h-screen items-center justify-center">
           <div className="text-center">
-            <h1 className="text-2xl font-bold">欢迎使用 Deep Agent</h1>
+            <h1 className="text-2xl font-bold">欢迎使用智良工作台</h1>
             <p className="mt-2 text-muted-foreground">
               请先配置部署连接信息以开始使用
             </p>
@@ -516,9 +679,11 @@ function HomePageContent() {
     >
       <HomePageInner
         config={config}
+        activeAssistantId={activeAssistantId}
         configDialogOpen={configDialogOpen}
         setConfigDialogOpen={setConfigDialogOpen}
         handleSaveConfig={handleSaveConfig}
+        onSelectAgent={handleSelectAgent}
       />
     </ClientProvider>
   );

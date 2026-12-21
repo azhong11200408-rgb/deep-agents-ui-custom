@@ -8,7 +8,7 @@ import React, {
   useRef,
 } from "react";
 import { toast } from "sonner";
-import { Check, ChevronDown, Copy } from "lucide-react";
+import { Check, ChevronDown, Copy, Download } from "lucide-react";
 import { SubAgentIndicator } from "@/app/components/SubAgentIndicator";
 import { ToolCallBox } from "@/app/components/ToolCallBox";
 import { MarkdownContent } from "@/app/components/MarkdownContent";
@@ -19,17 +19,37 @@ import type {
   ReviewConfig,
 } from "@/app/types/types";
 import { Message } from "@langchain/langgraph-sdk";
+import type { SuiteViewMode } from "@/app/components/TestCaseResultCard";
 import {
   extractSubAgentContent,
   extractStringFromMessageContent,
 } from "@/app/utils/utils";
+import {
+  getPinnedSkillMeta,
+  getSkillDisplayName,
+} from "@/app/utils/skills";
 import { cn } from "@/lib/utils";
 
 const PRIMARY_TOOL_NAMES = new Set([
   "generate_test_cases",
+  "supplement_test_cases",
   "answer_document_question",
+  "clean_prd",
   "task",
 ]);
+
+/** 规范消息正文：pinned_skill 只显示简洁技能标签，不展开整段 SKILL.md。 */
+function extractMessageContent(message: Message): string {
+  const pinnedSkill = getPinnedSkillMeta(message);
+  if (pinnedSkill) {
+    const name =
+      typeof pinnedSkill.name === "string" && pinnedSkill.name.trim()
+        ? pinnedSkill.name.trim()
+        : "";
+    return name ? `已启用技能：${getSkillDisplayName(name)}` : "已启用技能";
+  }
+  return extractStringFromMessageContent(message);
+}
 
 function getMessageTimestamp(message: Message): Date | null {
   const additional = message.additional_kwargs as
@@ -68,7 +88,12 @@ interface ChatMessageProps {
   onResumeInterrupt?: (value: any) => void;
   graphId?: string;
   hasAnswerStarted?: boolean;
-  onOpenSuite?: (toolCallId: string) => void;
+  onOpenSuite?: (toolCallId: string, mode?: SuiteViewMode) => void;
+  /** 交付物卡片由对话轮次统一渲染时，隐藏工具框内就地渲染的卡片 */
+  hideSuiteSummary?: boolean;
+  /** 轮次首条 AI 消息顶部显示「ZL 图标 + 智能体名称」 */
+  showAgentHeader?: boolean;
+  agentName?: string;
 }
 
 export const ChatMessage = React.memo<ChatMessageProps>(
@@ -84,9 +109,18 @@ export const ChatMessage = React.memo<ChatMessageProps>(
     graphId,
     hasAnswerStarted = false,
     onOpenSuite,
+    hideSuiteSummary = false,
+    showAgentHeader = false,
+    agentName,
   }) => {
     const isUser = message.type === "human";
-    const messageContent = extractStringFromMessageContent(message);
+    const pinnedSkillMeta = getPinnedSkillMeta(message);
+    const isPinnedSkill = pinnedSkillMeta !== null;
+    const pinnedSkillDescription =
+      typeof pinnedSkillMeta?.description === "string"
+        ? pinnedSkillMeta.description
+        : undefined;
+    const messageContent = extractMessageContent(message);
     const hasContent = messageContent && messageContent.trim() !== "";
     const hasToolCalls = toolCalls.length > 0;
     const timestampRef = useRef<Date>(
@@ -128,6 +162,33 @@ export const ChatMessage = React.memo<ChatMessageProps>(
       } catch {
         toast.error("复制失败，请手动复制");
       }
+    }, [messageContent]);
+
+    /** 纯前端导出当前 Markdown 正文：从首行标题提取安全文件名，兜底时间戳 */
+    const handleExportMarkdown = useCallback(() => {
+      if (!messageContent.trim()) {
+        toast.error("当前回复没有可导出的正文");
+        return;
+      }
+      const headingMatch = messageContent.match(/^\s*#{1,6}\s+(.+?)\s*$/m);
+      const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-");
+      const safeHeading = (headingMatch?.[1] ?? "")
+        .replace(/[\\/:*?"<>|\r\n]+/g, "")
+        .trim()
+        .slice(0, 60);
+      const filename = safeHeading
+        ? `${safeHeading}.md`
+        : `智良报告-${stamp}.md`;
+      const blob = new Blob([messageContent], { type: "text/markdown;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = filename;
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      toast.success(`已导出 ${filename}`);
     }, [messageContent]);
 
     const subAgents = useMemo(() => {
@@ -200,6 +261,7 @@ export const ChatMessage = React.memo<ChatMessageProps>(
           isLoading={isLoading}
           hasAnswerStarted={hasAnswerStarted}
           onOpenSuite={onOpenSuite}
+          hideSuiteSummary={hideSuiteSummary}
         />
       );
     };
@@ -207,14 +269,14 @@ export const ChatMessage = React.memo<ChatMessageProps>(
     return (
       <div
         className={cn(
-          "flex w-full max-w-full overflow-x-hidden",
+          "group flex w-full max-w-full overflow-x-hidden",
           isUser && "flex-row-reverse"
         )}
       >
         <div
           className={cn(
             "min-w-0 max-w-full",
-            isUser ? "max-w-[70%]" : "w-full"
+            isUser ? "max-w-[74%]" : "w-full"
           )}
         >
           {hasContent && (
@@ -225,7 +287,47 @@ export const ChatMessage = React.memo<ChatMessageProps>(
               )}
             >
               {!isUser && (
-                <div className="mt-2 flex items-center justify-end gap-1.5 text-[11px] leading-4 text-muted-foreground">
+                <div className="mt-3 flex min-h-5 items-center justify-between gap-2 text-[11px] leading-4 text-muted-foreground">
+                  <span className="flex min-w-0 items-center gap-2 text-[13px] font-medium leading-5 text-foreground">
+                    {showAgentHeader && (
+                      <>
+                        <img
+                          src="/zl-logo.svg"
+                          alt=""
+                          width={20}
+                          height={20}
+                          className="h-5 w-5 shrink-0"
+                        />
+                        <span className="truncate">{agentName}</span>
+                      </>
+                    )}
+                  </span>
+                  <span className="flex shrink-0 items-center gap-1.5 opacity-0 transition-opacity duration-150 group-hover:opacity-100 focus-within:opacity-100">
+                    <span className="tabular-nums">{formattedTime}</span>
+                    <button
+                      type="button"
+                      onClick={handleCopy}
+                      className="inline-flex items-center gap-1 rounded px-1 py-0.5 transition-colors hover:bg-accent hover:text-foreground"
+                      aria-label="复制全文"
+                    >
+                      {copied ? <Check size={12} /> : <Copy size={12} />}
+                      <span>{copied ? "已复制" : "复制"}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleExportMarkdown}
+                      className="inline-flex items-center gap-1 rounded px-1 py-0.5 transition-colors hover:bg-accent hover:text-foreground"
+                      aria-label="导出 Markdown"
+                      title="把当前回复导出为 .md 文件"
+                    >
+                      <Download size={12} />
+                      导出 .md
+                    </button>
+                  </span>
+                </div>
+              )}
+              {isUser && (
+                <div className="mb-1 flex items-center gap-2 pr-1 text-[11px] text-muted-foreground opacity-0 transition-opacity duration-150 group-hover:opacity-100 focus-within:opacity-100">
                   <span className="tabular-nums">{formattedTime}</span>
                   <button
                     type="button"
@@ -242,19 +344,34 @@ export const ChatMessage = React.memo<ChatMessageProps>(
                 className={cn(
                   "overflow-hidden break-words text-sm font-normal leading-[150%]",
                   isUser
-                    ? "mt-4 rounded-xl rounded-br-none border border-border px-3 py-2 text-foreground"
-                    : "mt-1 w-full text-foreground"
+                    ? isPinnedSkill
+                      ? "rounded-full border border-[hsl(var(--primary)/0.25)] px-3 py-1 text-xs text-foreground"
+                      : "rounded-2xl rounded-tr-sm border border-border px-4 py-2.5 text-foreground shadow-sm"
+                    : "w-full text-foreground"
                 )}
                 style={
                   isUser
-                    ? { backgroundColor: "var(--color-user-message-bg)" }
+                    ? {
+                        backgroundColor: isPinnedSkill
+                          ? "hsl(var(--primary) / 0.08)"
+                          : "var(--color-user-message-bg)",
+                      }
                     : undefined
                 }
               >
                 {isUser ? (
-                  <p className="m-0 whitespace-pre-wrap break-words text-sm leading-relaxed">
-                    {messageContent}
-                  </p>
+                  isPinnedSkill ? (
+                    <span
+                      className="block whitespace-nowrap"
+                      title={pinnedSkillDescription}
+                    >
+                      {messageContent}
+                    </span>
+                  ) : (
+                    <p className="m-0 whitespace-pre-wrap break-words text-sm leading-relaxed">
+                      {messageContent}
+                    </p>
+                  )
                 ) : (
                   <MarkdownContent content={messageContent} />
                 )}

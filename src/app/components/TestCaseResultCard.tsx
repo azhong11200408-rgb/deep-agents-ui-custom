@@ -2,48 +2,48 @@
 
 import React, {
   useCallback,
+  useDeferredValue,
   useEffect,
   useMemo,
   useRef,
   useState,
 } from "react";
-import dynamic from "next/dynamic";
 import {
   Brain,
   ChevronDown,
   ChevronUp,
   Download,
+  FileText,
   List,
   Loader2,
   Search,
+  Sparkles,
 } from "lucide-react";
+import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { useChatContext } from "@/providers/ChatProvider";
 import {
   fetchTestSuite,
+  getCachedTestSuite,
+  setCachedTestSuite,
   testSuiteDownloadUrl,
+  updateTestSuite,
 } from "@/app/utils/documentApi";
+import { buildUpdatePayload } from "@/app/utils/suiteEditor";
 import type {
+  SuiteAuditSummary,
   TestCaseProgress,
   TestCaseSuiteArtifact,
   TestSuite,
   ToolCall,
 } from "@/app/types/types";
 import { cn } from "@/lib/utils";
+import { getSkillDisplayName } from "@/app/utils/skills";
 import { RunProgress } from "@/app/components/RunProgress";
+import TestCaseXmindView, { type SuiteSaveStatus } from "./TestCaseXmindView";
 
-const TestCaseXmindView = dynamic(() => import("./TestCaseXmindView"), {
-  ssr: false,
-  loading: () => (
-    <div className="flex h-full items-center justify-center gap-2 text-sm text-muted-foreground">
-      <Loader2
-        size={16}
-        className="animate-spin"
-      />
-      正在加载脑图工作区...
-    </div>
-  ),
-});
+const MAX_UNDO_HISTORY = 50;
+const AUTOSAVE_DELAY_MS = 600;
 
 export type SuiteViewMode = "list" | "xmind";
 
@@ -112,6 +112,48 @@ function priorityBadgeClass(priority: string): string {
   }
 }
 
+function qualityScoreTone(score: number): "green" | "amber" | "red" {
+  if (score >= 85) return "green";
+  if (score >= 70) return "amber";
+  return "red";
+}
+
+const QUALITY_TONE_CLASSES: Record<
+  ReturnType<typeof qualityScoreTone>,
+  string
+> = {
+  green: "border-emerald-500/25 bg-emerald-500/10 text-emerald-600",
+  amber: "border-amber-500/25 bg-amber-500/10 text-amber-700",
+  red: "border-red-500/25 bg-red-500/10 text-red-600",
+};
+
+/** 生成完成时自动亮出的质量分徽标：>=85 绿、70–84 琥珀、<70 红 */
+export function QualityScoreBadge({
+  summary,
+}: {
+  summary: NonNullable<TestCaseSuiteArtifact["audit_summary"]>;
+}) {
+  const tone = qualityScoreTone(summary.quality_score);
+  const title = [
+    `质量分 ${summary.quality_score}`,
+    `模糊预期 ${summary.vague_expectation_case_count} 条`,
+    `疑似重复 ${summary.duplicate_pair_count} 对`,
+    `仅正向覆盖的测试点 ${summary.positive_only_count} 个`,
+    `优先级健康度：${summary.priority_status}`,
+  ].join("\n");
+  return (
+    <span
+      title={title}
+      className={cn(
+        "inline-flex h-7 shrink-0 items-center rounded-md border px-2 text-xs font-semibold tabular-nums",
+        QUALITY_TONE_CLASSES[tone]
+      )}
+    >
+      质量分 {summary.quality_score}
+    </span>
+  );
+}
+
 function ProgressLine({
   progress,
   result,
@@ -152,36 +194,70 @@ export function TestCaseResultCard({
   result,
   status,
   className,
+  viewMode: externalViewMode,
   onViewModeChange,
+  onQuickAction,
 }: {
   artifact?: TestCaseSuiteArtifact;
   progress?: TestCaseProgress;
   result?: string;
   status: ToolCall["status"];
   className?: string;
+  /** 受控视图模式：传入时由父组件决定「列表 / 脑图」 */
+  viewMode?: SuiteViewMode;
   onViewModeChange?: (mode: SuiteViewMode) => void;
+  /** 「深度评审 / 测试报告」快捷指令：当前会话直接发送并自动 Pin 对应技能 */
+  onQuickAction?: (kind: "review" | "report") => void;
 }) {
-  const { deploymentUrl } = useChatContext();
-  const [suite, setSuite] = useState<TestSuite | null>(null);
+  const { deploymentUrl, isLoading, interrupt } = useChatContext();
+  const [suite, setSuite] = useState<TestSuite | null>(() =>
+    artifact?.suite_id
+      ? getCachedTestSuite(deploymentUrl, artifact.suite_id)
+      : null
+  );
+  const [liveAuditSummary, setLiveAuditSummary] =
+    useState<SuiteAuditSummary | null>(null);
+  const [saveStatus, setSaveStatus] = useState<SuiteSaveStatus>("idle");
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [historyCounts, setHistoryCounts] = useState<{
+    undo: number;
+    redo: number;
+  }>({ undo: 0, redo: 0 });
+  const undoStackRef = useRef<TestSuite[]>([]);
+  const redoStackRef = useRef<TestSuite[]>([]);
+  const latestSuiteRef = useRef<TestSuite | null>(suite);
+  const saveTimerRef = useRef<number>(0);
+  const saveVersionRef = useRef(0);
+  const lastSavedVersionRef = useRef(0);
+  const currentSuiteIdRef = useRef<string | undefined>(artifact?.suite_id);
+  latestSuiteRef.current = suite;
+  currentSuiteIdRef.current = artifact?.suite_id;
+
   const [loadError, setLoadError] = useState<string | null>(null);
   const [reloadToken, setReloadToken] = useState(0);
+  const forceReloadRef = useRef(false);
   const [activeTab, setActiveTab] = useState<ResultTab>("cases");
   const [expandedCases, setExpandedCases] = useState<Record<string, boolean>>(
     {}
   );
   const [query, setQuery] = useState("");
+  const deferredQuery = useDeferredValue(query);
   const [priorityFilter, setPriorityFilter] = useState<string>("all");
   const [categoryFilter, setCategoryFilter] = useState<string>("all");
-  const [viewMode, setViewMode] = useState<SuiteViewMode>("list");
+  const [internalViewMode, setInternalViewMode] =
+    useState<SuiteViewMode>("list");
+  const viewMode = externalViewMode ?? internalViewMode;
   const [exportOpen, setExportOpen] = useState(false);
   const exportMenuRef = useRef<HTMLDivElement>(null);
-  const handleViewModeChange = useCallback(
-    (mode: SuiteViewMode) => {
-      setViewMode(mode);
-      onViewModeChange?.(mode);
-    },
-    [onViewModeChange]
-  );
+  const onViewModeChangeRef = useRef(onViewModeChange);
+  useEffect(() => {
+    onViewModeChangeRef.current = onViewModeChange;
+  }, [onViewModeChange]);
+
+  const handleViewModeChange = useCallback((mode: SuiteViewMode) => {
+    setInternalViewMode(mode);
+    onViewModeChangeRef.current?.(mode);
+  }, []);
 
   useEffect(() => {
     if (!exportOpen) return;
@@ -201,37 +277,199 @@ export function TestCaseResultCard({
     };
   }, [exportOpen]);
 
+  // 仅当 suite_id 从一个已有非空值变为另一个值时才重置为「列表」，
+  // 避免首次挂载时把外部传入的 viewMode="xmind" 重置为 "list"
+  const prevSuiteIdRef = useRef<string | undefined>(undefined);
   useEffect(() => {
-    handleViewModeChange("list");
+    const nextSuiteId = artifact?.suite_id;
+    const prevSuiteId = prevSuiteIdRef.current;
+    prevSuiteIdRef.current = nextSuiteId;
+    if (prevSuiteId && nextSuiteId && prevSuiteId !== nextSuiteId) {
+      handleViewModeChange("list");
+    }
   }, [artifact?.suite_id, handleViewModeChange]);
 
+  const flushSave = useCallback(async () => {
+    window.clearTimeout(saveTimerRef.current);
+    saveTimerRef.current = 0;
+    const target = latestSuiteRef.current;
+    const version = saveVersionRef.current;
+    if (!target || version <= lastSavedVersionRef.current) {
+      return;
+    }
+    setSaveStatus("saving");
+    setSaveError(null);
+    try {
+      const response = await updateTestSuite(
+        deploymentUrl,
+        target.suite_id,
+        buildUpdatePayload(target)
+      );
+      if (currentSuiteIdRef.current !== target.suite_id) return;
+      lastSavedVersionRef.current = Math.max(
+        lastSavedVersionRef.current,
+        version
+      );
+      if (response.audit_summary) {
+        setLiveAuditSummary(response.audit_summary);
+      }
+      if (saveVersionRef.current === version) {
+        setSaveStatus("saved");
+      } else {
+        // 请求期间又有新编辑，立即继续落盘
+        saveTimerRef.current = window.setTimeout(() => {
+          void flushSave();
+        }, 250);
+      }
+    } catch (error: unknown) {
+      if (currentSuiteIdRef.current !== target.suite_id) return;
+      const message =
+        error instanceof Error ? error.message : "测试套件保存失败";
+      setSaveStatus("error");
+      setSaveError(message);
+      toast.error(message);
+    }
+  }, [deploymentUrl]);
+
+  const commitSuiteEdit = useCallback(
+    (nextSuite: TestSuite, recordHistory = true) => {
+      const previous = latestSuiteRef.current;
+      if (recordHistory && previous && previous !== nextSuite) {
+        const nextUndo = [...undoStackRef.current, previous];
+        if (nextUndo.length > MAX_UNDO_HISTORY) {
+          nextUndo.shift();
+        }
+        undoStackRef.current = nextUndo;
+        redoStackRef.current = [];
+        setHistoryCounts({ undo: nextUndo.length, redo: 0 });
+      }
+      latestSuiteRef.current = nextSuite;
+      setSuite(nextSuite);
+      setCachedTestSuite(deploymentUrl, nextSuite);
+      saveVersionRef.current += 1;
+      setSaveStatus("dirty");
+      setSaveError(null);
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = window.setTimeout(() => {
+        void flushSave();
+      }, AUTOSAVE_DELAY_MS);
+    },
+    [deploymentUrl, flushSave]
+  );
+
+  const handleUndo = useCallback(() => {
+    const current = latestSuiteRef.current;
+    if (!current || undoStackRef.current.length === 0) return;
+    const prev = undoStackRef.current[undoStackRef.current.length - 1];
+    undoStackRef.current = undoStackRef.current.slice(0, -1);
+    redoStackRef.current = [...redoStackRef.current, current];
+    setHistoryCounts({
+      undo: undoStackRef.current.length,
+      redo: redoStackRef.current.length,
+    });
+    commitSuiteEdit(prev, false);
+  }, [commitSuiteEdit]);
+
+  const handleRedo = useCallback(() => {
+    const current = latestSuiteRef.current;
+    if (!current || redoStackRef.current.length === 0) return;
+    const next = redoStackRef.current[redoStackRef.current.length - 1];
+    redoStackRef.current = redoStackRef.current.slice(0, -1);
+    undoStackRef.current = [...undoStackRef.current, current];
+    setHistoryCounts({
+      undo: undoStackRef.current.length,
+      redo: redoStackRef.current.length,
+    });
+    commitSuiteEdit(next, false);
+  }, [commitSuiteEdit]);
+
   useEffect(() => {
-    if (!artifact?.suite_id) return;
+    const suiteId = artifact?.suite_id;
+    if (!suiteId) return;
     let cancelled = false;
-    setSuite(null);
+    window.clearTimeout(saveTimerRef.current);
+    saveTimerRef.current = 0;
+    undoStackRef.current = [];
+    redoStackRef.current = [];
+    saveVersionRef.current = 0;
+    lastSavedVersionRef.current = 0;
+    setHistoryCounts({ undo: 0, redo: 0 });
+    setSaveStatus("idle");
+    setSaveError(null);
+    setLiveAuditSummary(null);
+
+    const force = forceReloadRef.current;
+    forceReloadRef.current = false;
+    const cached = !force ? getCachedTestSuite(deploymentUrl, suiteId) : null;
+
+    setSuite(cached);
     setLoadError(null);
     setActiveTab("cases");
     setExpandedCases({});
     setQuery("");
     setPriorityFilter("all");
     setCategoryFilter("all");
-    fetchTestSuite(deploymentUrl, artifact.suite_id)
-      .then((data) => {
-        if (!cancelled) setSuite(data);
-      })
-      .catch((error: unknown) => {
-        if (!cancelled) {
-          setLoadError(error instanceof Error ? error.message : "结果加载失败");
-        }
-      });
+
+    if (!cached) {
+      fetchTestSuite(deploymentUrl, suiteId, { force })
+        .then((data) => {
+          if (!cancelled) setSuite(data);
+        })
+        .catch((error: unknown) => {
+          if (!cancelled) {
+            setLoadError(error instanceof Error ? error.message : "结果加载失败");
+          }
+        });
+    }
+
     return () => {
       cancelled = true;
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = 0;
+      const pending = latestSuiteRef.current;
+      if (
+        pending &&
+        pending.suite_id === suiteId &&
+        saveVersionRef.current > lastSavedVersionRef.current
+      ) {
+        lastSavedVersionRef.current = saveVersionRef.current;
+        void updateTestSuite(
+          deploymentUrl,
+          pending.suite_id,
+          buildUpdatePayload(pending)
+        );
+      }
     };
   }, [artifact?.suite_id, deploymentUrl, reloadToken]);
 
+  // 预构建检索索引，避免每次输入按键遍历上千条步骤做字符串拼接
+  const caseSearchIndex = useMemo(() => {
+    const index = new Map<string, string>();
+    if (!suite) return index;
+    for (let i = 0; i < suite.cases.length; i++) {
+      const testCase = suite.cases[i];
+      const parts: string[] = [
+        testCase.id,
+        testCase.title,
+        testCase.point_id,
+        ...testCase.test_data,
+        ...testCase.assumptions,
+      ];
+      for (let j = 0; j < testCase.steps.length; j++) {
+        const step = testCase.steps[j];
+        parts.push(step.action, step.expected_result);
+      }
+      index.set(testCase.id, parts.join(" ").toLowerCase());
+    }
+    return index;
+  }, [suite]);
+
   const filteredCases = useMemo(() => {
     if (!suite) return [];
-    const keyword = query.trim().toLowerCase();
+    const keyword = deferredQuery.trim().toLowerCase();
+    if (!keyword && priorityFilter === "all" && categoryFilter === "all") {
+      return suite.cases;
+    }
     return suite.cases.filter((testCase) => {
       if (priorityFilter !== "all" && testCase.priority !== priorityFilter) {
         return false;
@@ -240,19 +478,9 @@ export function TestCaseResultCard({
         return false;
       }
       if (!keyword) return true;
-      const haystack = [
-        testCase.id,
-        testCase.title,
-        testCase.point_id,
-        ...testCase.test_data,
-        ...testCase.assumptions,
-        ...testCase.steps.map((step) => `${step.action} ${step.expected_result}`),
-      ]
-        .join(" ")
-        .toLowerCase();
-      return haystack.includes(keyword);
+      return (caseSearchIndex.get(testCase.id) ?? "").includes(keyword);
     });
-  }, [suite, query, priorityFilter, categoryFilter]);
+  }, [suite, caseSearchIndex, deferredQuery, priorityFilter, categoryFilter]);
 
   if (!artifact) {
     return (
@@ -266,10 +494,29 @@ export function TestCaseResultCard({
     );
   }
 
+  const appliedSkills = Array.from(
+    new Set([
+      ...(artifact.applied_skills ?? []),
+      ...(suite?.applied_skills ?? []),
+    ])
+  ).filter((name) => typeof name === "string" && name.trim().length > 0);
+
+  const quickActionDisabled = isLoading || interrupt !== undefined;
+  const quickButtonClass =
+    "inline-flex h-8 items-center gap-1 rounded-md border border-border bg-card px-2 text-xs font-medium text-foreground transition-colors hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50";
+
+  const displayTitle = suite?.title ?? artifact.title;
+  const pointCount = suite ? suite.points.length : artifact.point_count;
+  const caseCount = suite ? suite.cases.length : artifact.case_count;
+  const questionCount = suite
+    ? suite.open_questions.length
+    : artifact.question_count;
+  const effectiveAuditSummary = liveAuditSummary ?? artifact.audit_summary;
+
   const tabs: Array<{ id: ResultTab; label: string; count: number }> = [
-    { id: "cases", label: "测试用例", count: artifact.case_count },
-    { id: "points", label: "测试点", count: artifact.point_count },
-    { id: "questions", label: "待澄清问题", count: artifact.question_count },
+    { id: "cases", label: "测试用例", count: caseCount },
+    { id: "points", label: "测试点", count: pointCount },
+    { id: "questions", label: "待澄清问题", count: questionCount },
   ];
 
   return (
@@ -280,19 +527,47 @@ export function TestCaseResultCard({
       )}
     >
       <div className="flex shrink-0 items-start justify-between gap-3 border-b border-border p-3">
-        <div className="min-w-0 flex-1">
-          <h3
-            className="truncate text-sm font-semibold text-foreground"
-            title={`${artifact.title} - 测试套件`}
-          >
-            {artifact.title} - 测试套件
-          </h3>
-          <p className="mt-1 text-xs text-muted-foreground">
-            {artifact.point_count} 个测试点 · {artifact.case_count} 条用例 ·{" "}
-            {artifact.question_count} 个待澄清问题
-          </p>
+        <div className="flex min-w-0 flex-1 items-start gap-2">
+          <div className="min-w-0 flex-1">
+            <h3
+              className="truncate text-sm font-semibold text-foreground"
+              title={`${displayTitle} - 测试套件`}
+            >
+              {displayTitle} - 测试套件
+            </h3>
+            <p className="mt-1 text-xs text-muted-foreground">
+              {pointCount} 个测试点 · {caseCount} 条用例 · {questionCount} 个待澄清问题
+            </p>
+          </div>
+          {effectiveAuditSummary && (
+            <QualityScoreBadge summary={effectiveAuditSummary} />
+          )}
         </div>
         <div className="flex shrink-0 items-center gap-1.5">
+          {onQuickAction && (
+            <>
+              <button
+                type="button"
+                onClick={() => onQuickAction("review")}
+                disabled={quickActionDisabled}
+                className={quickButtonClass}
+                title="自动 Pin「qa-suite-review」并在当前会话发起深度评审"
+              >
+                <Sparkles size={13} />
+                深度评审
+              </button>
+              <button
+                type="button"
+                onClick={() => onQuickAction("report")}
+                disabled={quickActionDisabled}
+                className={quickButtonClass}
+                title="自动 Pin「qa-test-report」并在当前会话生成提测准入测试报告"
+              >
+                <FileText size={13} />
+                测试报告
+              </button>
+            </>
+          )}
           <div
             className="flex h-8 rounded-md border border-border bg-background p-0.5"
             aria-label="结果视图"
@@ -332,7 +607,12 @@ export function TestCaseResultCard({
               size="sm"
               aria-haspopup="menu"
               aria-expanded={exportOpen}
-              onClick={() => setExportOpen((open) => !open)}
+              onClick={() => {
+                if (saveVersionRef.current > lastSavedVersionRef.current) {
+                  void flushSave();
+                }
+                setExportOpen((open) => !open);
+              }}
               className="h-8 border-border bg-card px-2.5 text-foreground hover:bg-accent hover:text-accent-foreground"
             >
               <Download size={14} />
@@ -365,14 +645,14 @@ export function TestCaseResultCard({
                     className={cn(
                       "flex items-center justify-between gap-3 rounded-md px-2.5 py-2 text-xs text-foreground hover:bg-accent",
                       format === "xmind" &&
-                        "bg-primary/10 font-medium text-primary hover:bg-primary/15"
+                        "bg-[hsl(var(--primary)/0.1)] font-medium text-[hsl(var(--primary))] hover:bg-[hsl(var(--primary)/0.15)]"
                     )}
                   >
                     <span>{label}</span>
                     <span
                       className={cn(
                         "text-[11px] text-muted-foreground",
-                        format === "xmind" && "text-primary"
+                        format === "xmind" && "text-[hsl(var(--primary))]"
                       )}
                     >
                       {extension}
@@ -385,6 +665,27 @@ export function TestCaseResultCard({
         </div>
       </div>
 
+      {appliedSkills.length > 0 && (
+        <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-border px-3 py-1.5 text-[11px] text-muted-foreground">
+          <span className="inline-flex items-center gap-1 font-medium">
+            <Sparkles
+              size={11}
+              className="text-[hsl(var(--primary))]"
+            />
+            生效技能
+          </span>
+          {appliedSkills.map((name) => (
+            <span
+              key={name}
+              title={name}
+              className="inline-flex items-center rounded-full border border-[hsl(var(--primary)/0.2)] bg-[hsl(var(--primary)/0.06)] px-2 py-0.5 leading-none text-[hsl(var(--primary))]"
+            >
+              {getSkillDisplayName(name)}
+            </span>
+          ))}
+        </div>
+      )}
+
       {viewMode === "list" && (
         <div className="flex shrink-0 overflow-x-auto border-b border-border px-3">
           {tabs.map((tab) => (
@@ -393,7 +694,8 @@ export function TestCaseResultCard({
               type="button"
               className={cn(
                 "whitespace-nowrap border-b-2 border-transparent px-3 py-2 text-xs text-muted-foreground transition-colors hover:text-foreground",
-                activeTab === tab.id && "border-primary font-medium text-primary"
+                activeTab === tab.id &&
+                  "border-[hsl(var(--primary))] font-medium text-[hsl(var(--primary))]"
               )}
               onClick={() => setActiveTab(tab.id)}
             >
@@ -425,7 +727,10 @@ export function TestCaseResultCard({
               variant="outline"
               size="sm"
               className="mt-3 border-border bg-card text-foreground hover:bg-accent"
-              onClick={() => setReloadToken((value) => value + 1)}
+              onClick={() => {
+                forceReloadRef.current = true;
+                setReloadToken((value) => value + 1);
+              }}
             >
               重新加载
             </Button>
@@ -438,11 +743,20 @@ export function TestCaseResultCard({
               suite={suite}
               filteredCases={filteredCases}
               query={query}
+              highlightQuery={deferredQuery}
               priorityFilter={priorityFilter}
               categoryFilter={categoryFilter}
               onQueryChange={setQuery}
               onPriorityFilterChange={setPriorityFilter}
               onCategoryFilterChange={setCategoryFilter}
+              onSuiteChange={(nextSuite) => commitSuiteEdit(nextSuite, true)}
+              saveStatus={saveStatus}
+              saveError={saveError}
+              onSaveNow={() => void flushSave()}
+              canUndo={historyCounts.undo > 0}
+              canRedo={historyCounts.redo > 0}
+              onUndo={handleUndo}
+              onRedo={handleRedo}
             />
           </div>
         )}
@@ -543,7 +857,7 @@ export function TestCaseResultCard({
                               <td className="px-2.5 py-2">
                                 <button
                                   type="button"
-                                  className="flex w-full items-start justify-between gap-2 text-left text-foreground hover:text-primary"
+                                  className="flex w-full items-start justify-between gap-2 text-left text-foreground hover:text-[hsl(var(--primary))]"
                                   onClick={() =>
                                     setExpandedCases((current) => ({
                                       ...current,
