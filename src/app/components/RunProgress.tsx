@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useEffect, useRef, useState } from "react";
-import { AlertCircle, CheckCircle2, CircleSlash, Loader2 } from "lucide-react";
+import { AlertCircle, CheckCircle2, CircleSlash, Loader2, Terminal } from "lucide-react";
 import { cn } from "@/lib/utils";
 import type { ToolCall } from "@/app/types/types";
 
@@ -24,6 +24,8 @@ export interface RunProgressProps {
   /** 失败时的原始错误文本（由调用方判定是否失败） */
   errorText?: string;
   hint?: string;
+  /** 点击查看右侧工作台「运行日志」的回调 */
+  onViewLogs?: () => void;
 }
 
 function formatDuration(seconds: number): string {
@@ -44,6 +46,7 @@ export function RunProgress({
   elapsedSeconds,
   errorText,
   hint,
+  onViewLogs,
 }: RunProgressProps) {
   const failed =
     stage === "failed" || status === "error" || Boolean(errorText?.trim());
@@ -122,9 +125,21 @@ export function RunProgress({
             {errorText}
           </p>
         )}
-        <p className="mt-2 text-xs leading-5 text-muted-foreground">
-          {hint ?? "可直接重新发送；若连续失败，请检查后端日志或换一种问法。"}
-        </p>
+        <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+          <p className="m-0 text-xs leading-5 text-muted-foreground">
+            {hint ?? "可直接重新发送（已保存断点进度）；点击右侧查看详细运行日志。"}
+          </p>
+          {onViewLogs && (
+            <button
+              type="button"
+              onClick={onViewLogs}
+              className="inline-flex h-6 shrink-0 items-center gap-1 rounded border border-destructive/30 bg-card px-2 text-[11px] font-medium text-destructive hover:bg-destructive/10"
+            >
+              <Terminal size={12} />
+              查看运行日志
+            </button>
+          )}
+        </div>
       </div>
     );
   }

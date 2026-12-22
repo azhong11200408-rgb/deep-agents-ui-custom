@@ -54,7 +54,7 @@ const QUESTION_LABELS: Record<string, string> = {
 const QUESTION_HINT =
   "首次解析要做版面和 OCR 识别，通常 1–2 分钟；同一份文件再次提问会直接复用缓存。";
 
-const FAILURE_PREFIX = /^(文档问答失败|生成失败|PRD 清洗失败|PRD 拆分失败)/;
+const FAILURE_PREFIX = /^(文档问答失败|生成失败|补漏失败|PRD 清洗失败|PRD 拆分失败)/;
 
 function isFailureResult(result?: string): boolean {
   return typeof result === "string" && FAILURE_PREFIX.test(result.trim());
@@ -217,6 +217,7 @@ interface ToolCallBoxProps {
   isLoading?: boolean;
   hasAnswerStarted?: boolean;
   onOpenSuite?: (toolCallId: string, mode?: SuiteViewMode) => void;
+  onOpenLogs?: (runId?: string) => void;
   /** 由对话轮次统一渲染交付物卡片时，隐藏就地渲染的 SuiteSummaryBar */
   hideSuiteSummary?: boolean;
 }
@@ -233,6 +234,7 @@ export const ToolCallBox = React.memo<ToolCallBoxProps>(
     isLoading,
     hasAnswerStarted,
     onOpenSuite,
+    onOpenLogs,
     hideSuiteSummary = false,
   }) => {
     const isDocumentQa = toolCall.name === "answer_document_question";
@@ -355,8 +357,23 @@ export const ToolCallBox = React.memo<ToolCallBoxProps>(
               onOpenSuite={onOpenSuite}
             />
           ) : status === "error" && result ? (
-            <div className="rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2 text-xs leading-5 text-destructive whitespace-pre-wrap break-words">
-              {result}
+            <div className="space-y-2 rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2 text-xs leading-5 text-destructive">
+              <div className="whitespace-pre-wrap break-words">{result}</div>
+              {onOpenLogs && (
+                <div className="flex items-center justify-between gap-2 border-t border-destructive/15 pt-1.5">
+                  <span className="text-[11px] text-muted-foreground">
+                    已完成分段/批次已自动保存断点，重试将直接续跑
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => onOpenLogs(toolCall.id)}
+                    className="inline-flex h-6 shrink-0 items-center gap-1 rounded border border-destructive/30 bg-card px-2 text-[11px] font-medium text-destructive hover:bg-destructive/10"
+                  >
+                    <Terminal size={12} />
+                    查看运行日志
+                  </button>
+                </div>
+              )}
             </div>
           ) : !showTimeline ? (
             <ProgressLine
@@ -367,6 +384,7 @@ export const ToolCallBox = React.memo<ToolCallBoxProps>(
               }
               result={result}
               status={status}
+              onViewLogs={onOpenLogs ? () => onOpenLogs(toolCall.id) : undefined}
             />
           ) : null}
         </div>
@@ -402,6 +420,7 @@ export const ToolCallBox = React.memo<ToolCallBoxProps>(
               progress={prdProgress}
               result={result}
               status={status}
+              onViewLogs={onOpenLogs ? () => onOpenLogs(toolCall.id) : undefined}
             />
           ) : toolCall.prdArtifact ? (
             <PrdCleanSummaryBar artifact={toolCall.prdArtifact} />
@@ -595,13 +614,15 @@ function ProgressLine({
   progress,
   result,
   status,
+  onViewLogs,
 }: {
   progress?: ToolCall["progress"];
   result?: string;
   status: ToolCall["status"];
+  onViewLogs?: () => void;
 }) {
   const errorText =
-    result && /^(生成失败|文档问答失败)/.test(result.trim())
+    result && /^(生成失败|补漏失败|文档问答失败)/.test(result.trim())
       ? result
       : undefined;
   const testCaseProgress =
@@ -618,6 +639,7 @@ function ProgressLine({
       cached={Boolean(testCaseProgress?.cached)}
       elapsedSeconds={testCaseProgress?.elapsed_seconds}
       errorText={errorText}
+      onViewLogs={onViewLogs}
       hint={
         testCaseProgress?.stage === "parsing"
           ? "首次解析要做版面和 OCR 识别，同一份文件再次生成会复用缓存。"
@@ -675,10 +697,12 @@ function PrdCleanProgressCard({
   progress,
   result,
   status,
+  onViewLogs,
 }: {
   progress?: PrdCleanProgress;
   result?: string;
   status: ToolCall["status"];
+  onViewLogs?: () => void;
 }) {
   const errorText =
     result && /^(PRD 清洗失败|PRD 拆分失败)/.test(result.trim())
@@ -699,6 +723,7 @@ function PrdCleanProgressCard({
           : undefined
       }
       errorText={errorText}
+      onViewLogs={onViewLogs}
     />
   );
 }

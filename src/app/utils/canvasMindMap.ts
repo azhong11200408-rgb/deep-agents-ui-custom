@@ -1,4 +1,57 @@
-import type { XmindTag, XmindTreeNode } from "@/app/utils/xmindTransform";
+import type {
+  XmindNodeMeta,
+  XmindTag,
+  XmindTreeNode,
+} from "@/app/utils/xmindTransform";
+
+export interface OutlineBranchItem {
+  id: string;
+  code?: string;
+  title: string;
+  count: number;
+  isQuestion?: boolean;
+  tagColor?: string;
+  meta: XmindNodeMeta;
+  searchText: string;
+}
+
+export function buildOutlineBranches(tree: XmindTreeNode): OutlineBranchItem[] {
+  return tree.children.map((branch) => {
+    const meta = branch.data.meta;
+    const rawText = branch.data.text || "";
+    let code: string | undefined;
+    let title = rawText;
+    const isQuestion = meta.nodeType === "questions";
+
+    if (meta.nodeType === "point" && meta.pointId) {
+      code = meta.pointId;
+      const prefix = `${meta.pointId} `;
+      title = rawText.startsWith(prefix)
+        ? rawText.slice(prefix.length).trim()
+        : rawText;
+    } else if (meta.nodeType === "group") {
+      title = rawText.replace(/（\d+）$/, "").trim();
+    } else if (isQuestion) {
+      title = rawText.replace(/^⚠\s*/, "").replace(/（\d+）$/, "").trim();
+    }
+
+    const childParts: string[] = [rawText];
+    for (let i = 0; i < branch.children.length; i++) {
+      childParts.push(branch.children[i].data.text);
+    }
+
+    return {
+      id: branch.id,
+      code,
+      title: title || rawText,
+      count: branch.children.length,
+      isQuestion,
+      tagColor: branch.data.tag?.[0]?.style.fill,
+      meta,
+      searchText: childParts.join("\n").toLowerCase(),
+    };
+  });
+}
 
 export interface Rect {
   x: number;
@@ -544,17 +597,18 @@ export function worldRectToScreenRect(
   };
 }
 
-/** 计算聚焦指定节点的视口变换：尽量保持当前缩放，若缩放过小则拉回清晰可读比例，并避开右侧抽屉 */
+/** 计算聚焦指定节点的视口变换：尽量保持当前缩放，若缩放过小则拉回清晰可读比例，并避开左右侧抽屉 */
 export function computeFocusNodeTransform(
   node: LayoutNode,
   current: ViewportTransform,
   viewportW: number,
   viewportH: number,
-  rightInset = 0
+  rightInset = 0,
+  leftInset = 0
 ): ViewportTransform {
-  const usableW = Math.max(160, viewportW - rightInset);
+  const usableW = Math.max(160, viewportW - rightInset - leftInset);
   const scale = current.scale < 0.6 ? 0.85 : Math.min(2, current.scale);
-  const targetCenterX = usableW * 0.45;
+  const targetCenterX = leftInset + usableW * 0.45;
   const targetCenterY = viewportH * 0.48;
   const nodeCenterX = node.x + node.w / 2;
   const nodeCenterY = node.y + node.h / 2;
@@ -928,6 +982,369 @@ export function renderMindMapCanvas(
   }
 
   ctx.restore();
+}
+
+/* ---------- 缩略小地图（离屏骨架缓存，60fps 零卡顿） ---------- */
+
+export interface MinimapProjection {
+  scaleX: number;
+  scaleY: number;
+  offsetX: number;
+  offsetY: number;
+  pad: number;
+  contentW: number;
+  contentH: number;
+}
+
+export function computeMinimapProjection(
+  layout: MindMapLayout,
+  minimapW: number,
+  minimapH: number,
+  pad = 8
+): MinimapProjection {
+  const innerW = Math.max(1, minimapW - pad * 2);
+  const innerH = Math.max(1, minimapH - pad * 2);
+  const bounds = layout.bounds;
+  const bw = Math.max(1, bounds.width);
+  const bh = Math.max(1, bounds.height);
+  const rawScaleX = innerW / bw;
+  const rawScaleY = innerH / bh;
+  const uniform = Math.min(rawScaleX, rawScaleY);
+
+  // 超高/超宽脑图适度放宽短边比例，避免小地图缩成难以辨认的细线
+  let scaleX = uniform;
+  let scaleY = uniform;
+  if (bw * uniform < innerW * 0.35) {
+    scaleY = uniform;
+    scaleX = Math.min(rawScaleX, Math.max(uniform, (innerW * 0.56) / bw));
+  } else if (bh * uniform < innerH * 0.25) {
+    scaleX = uniform;
+    scaleY = Math.min(rawScaleY, Math.max(uniform, (innerH * 0.42) / bh));
+  }
+
+  const contentW = bw * scaleX;
+  const contentH = bh * scaleY;
+  const offsetX = pad + (innerW - contentW) / 2 - bounds.minX * scaleX;
+  const offsetY = pad + (innerH - contentH) / 2 - bounds.minY * scaleY;
+
+  return { scaleX, scaleY, offsetX, offsetY, pad, contentW, contentH };
+}
+
+interface MinimapSkeletonCache {
+  layout: MindMapLayout;
+  dark: boolean;
+  width: number;
+  height: number;
+  dpr: number;
+  keyword: string;
+  canvas: HTMLCanvasElement;
+}
+
+let cachedMinimapSkeleton: MinimapSkeletonCache | null = null;
+
+function getMinimapSkeletonCanvas(
+  layout: MindMapLayout,
+  theme: MindMapTheme,
+  width: number,
+  height: number,
+  dpr: number,
+  keyword: string
+): HTMLCanvasElement | null {
+  if (typeof document === "undefined") return null;
+  if (
+    cachedMinimapSkeleton &&
+    cachedMinimapSkeleton.layout === layout &&
+    cachedMinimapSkeleton.dark === theme.dark &&
+    cachedMinimapSkeleton.width === width &&
+    cachedMinimapSkeleton.height === height &&
+    cachedMinimapSkeleton.dpr === dpr &&
+    cachedMinimapSkeleton.keyword === keyword
+  ) {
+    return cachedMinimapSkeleton.canvas;
+  }
+
+  const offscreen =
+    cachedMinimapSkeleton?.canvas ?? document.createElement("canvas");
+  const pixelW = Math.max(1, Math.round(width * dpr));
+  const pixelH = Math.max(1, Math.round(height * dpr));
+  if (offscreen.width !== pixelW || offscreen.height !== pixelH) {
+    offscreen.width = pixelW;
+    offscreen.height = pixelH;
+  }
+  const ctx = offscreen.getContext("2d");
+  if (!ctx) return null;
+
+  const proj = computeMinimapProjection(layout, width, height);
+  ctx.save();
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.fillStyle = theme.background;
+  ctx.fillRect(0, 0, width, height);
+
+  // 轻量化一级分支骨架线
+  ctx.strokeStyle = theme.dark
+    ? "rgba(90, 169, 161, 0.35)"
+    : "rgba(84, 150, 136, 0.35)";
+  ctx.lineWidth = 0.8;
+  ctx.beginPath();
+  const root = layout.root;
+  const rootRightX = (root.x + root.w) * proj.scaleX + proj.offsetX;
+  const rootCenterY = (root.y + root.h / 2) * proj.scaleY + proj.offsetY;
+  for (let i = 0; i < root.children.length; i++) {
+    const child = root.children[i];
+    const cx = child.x * proj.scaleX + proj.offsetX;
+    const cy = (child.y + child.h / 2) * proj.scaleY + proj.offsetY;
+    ctx.moveTo(rootRightX, rootCenterY);
+    ctx.lineTo(cx, cy);
+  }
+  ctx.stroke();
+
+  // 绘制节点微缩块（大树保持完整一级/二级节点，深层节点适度采样以稳住 <1ms 构建）
+  const nodes = layout.nodes;
+  const deepStride = nodes.length > 2500 ? Math.ceil(nodes.length / 2000) : 1;
+  for (let i = 0; i < nodes.length; i++) {
+    const node = nodes[i];
+    const isMatched =
+      Boolean(keyword) &&
+      node.depth > 0 &&
+      node.source.data.text.toLowerCase().includes(keyword);
+    if (!isMatched && node.depth > 2 && i % deepStride !== 0) {
+      continue;
+    }
+    const nx = node.x * proj.scaleX + proj.offsetX;
+    const ny = node.y * proj.scaleY + proj.offsetY;
+    const nw = Math.max(node.depth === 0 ? 5 : 2.5, node.w * proj.scaleX);
+    const nh = Math.max(node.depth === 0 ? 3.5 : 1.5, node.h * proj.scaleY);
+
+    if (isMatched) {
+      ctx.fillStyle = theme.matchBorder;
+    } else if (node.depth === 0) {
+      ctx.fillStyle = theme.rootFill;
+    } else if (node.source.data.meta.nodeType === "questions") {
+      ctx.fillStyle = theme.questionBorder;
+    } else if (node.depth === 1) {
+      ctx.fillStyle = theme.secondBorder;
+    } else {
+      ctx.fillStyle = theme.dark
+        ? "rgba(180, 198, 210, 0.5)"
+        : "rgba(71, 85, 105, 0.42)";
+    }
+    ctx.fillRect(nx, ny, nw, nh);
+  }
+
+  ctx.restore();
+  cachedMinimapSkeleton = {
+    layout,
+    dark: theme.dark,
+    width,
+    height,
+    dpr,
+    keyword,
+    canvas: offscreen,
+  };
+  return offscreen;
+}
+
+export function renderMindMapMinimap(
+  ctx: CanvasRenderingContext2D,
+  minimapW: number,
+  minimapH: number,
+  dpr: number,
+  layout: MindMapLayout,
+  transform: ViewportTransform,
+  viewportW: number,
+  viewportH: number,
+  theme: MindMapTheme,
+  options: {
+    selectedNodeId?: string | null;
+    highlightKeyword?: string;
+  } = {}
+): void {
+  if (minimapW <= 0 || minimapH <= 0 || viewportW <= 0 || viewportH <= 0) return;
+  const keyword = options.highlightKeyword?.trim().toLowerCase() || "";
+  const skeleton = getMinimapSkeletonCanvas(
+    layout,
+    theme,
+    minimapW,
+    minimapH,
+    dpr,
+    keyword
+  );
+  const proj = computeMinimapProjection(layout, minimapW, minimapH);
+
+  ctx.save();
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+  if (skeleton) {
+    ctx.drawImage(skeleton, 0, 0, minimapW, minimapH);
+  } else {
+    ctx.fillStyle = theme.background;
+    ctx.fillRect(0, 0, minimapW, minimapH);
+  }
+
+  // 选中节点在小地图上的高亮标记点
+  if (options.selectedNodeId) {
+    const sel = layout.nodeById.get(options.selectedNodeId);
+    if (sel) {
+      const sx = sel.x * proj.scaleX + proj.offsetX;
+      const sy = sel.y * proj.scaleY + proj.offsetY;
+      const sw = Math.max(5, sel.w * proj.scaleX);
+      const sh = Math.max(3, sel.h * proj.scaleY);
+      ctx.fillStyle = theme.selectedBorder;
+      ctx.fillRect(sx - 1, sy - 1, sw + 2, sh + 2);
+    }
+  }
+
+  // 当前可见视口矩形框
+  const viewMinX = -transform.x / transform.scale;
+  const viewMaxX = (viewportW - transform.x) / transform.scale;
+  const viewMinY = -transform.y / transform.scale;
+  const viewMaxY = (viewportH - transform.y) / transform.scale;
+
+  const rawX = viewMinX * proj.scaleX + proj.offsetX;
+  const rawY = viewMinY * proj.scaleY + proj.offsetY;
+  const rawW = (viewMaxX - viewMinX) * proj.scaleX;
+  const rawH = (viewMaxY - viewMinY) * proj.scaleY;
+
+  const boxW = Math.min(minimapW - 4, Math.max(14, rawW));
+  const boxH = Math.min(minimapH - 4, Math.max(10, rawH));
+  const centerX = rawX + rawW / 2;
+  const centerY = rawY + rawH / 2;
+  const boxX = Math.max(2, Math.min(minimapW - boxW - 2, centerX - boxW / 2));
+  const boxY = Math.max(2, Math.min(minimapH - boxH - 2, centerY - boxH / 2));
+
+  drawRoundedRect(ctx, boxX, boxY, boxW, boxH, 3);
+  ctx.fillStyle = theme.dark
+    ? "rgba(45, 212, 191, 0.18)"
+    : "rgba(47, 104, 104, 0.14)";
+  ctx.fill();
+  ctx.strokeStyle = theme.selectedBorder;
+  ctx.lineWidth = 1.4;
+  ctx.stroke();
+
+  ctx.restore();
+}
+
+export function minimapPointToTransform(
+  minimapX: number,
+  minimapY: number,
+  minimapW: number,
+  minimapH: number,
+  layout: MindMapLayout,
+  current: ViewportTransform,
+  viewportW: number,
+  viewportH: number,
+  rightInset = 0,
+  leftInset = 0
+): ViewportTransform {
+  const proj = computeMinimapProjection(layout, minimapW, minimapH);
+  const wx = (minimapX - proj.offsetX) / proj.scaleX;
+  const wy = (minimapY - proj.offsetY) / proj.scaleY;
+  const usableW = Math.max(120, viewportW - rightInset - leftInset);
+  const targetCenterX = leftInset + usableW / 2;
+  const targetCenterY = viewportH / 2;
+  return {
+    scale: current.scale,
+    x: targetCenterX - wx * current.scale,
+    y: targetCenterY - wy * current.scale,
+  };
+}
+
+/* ---------- 画布边缘可拖拽滚动条指标计算 ---------- */
+
+export interface ScrollbarAxisMetrics {
+  visible: boolean;
+  trackLen: number;
+  thumbLen: number;
+  thumbPos: number;
+  maxThumbPos: number;
+  totalMin: number;
+  totalMax: number;
+  viewSpan: number;
+}
+
+export interface CanvasScrollMetrics {
+  vertical: ScrollbarAxisMetrics;
+  horizontal: ScrollbarAxisMetrics;
+}
+
+function computeAxisScrollMetrics(
+  contentMin: number,
+  contentMax: number,
+  viewMin: number,
+  viewMax: number,
+  trackLen: number
+): ScrollbarAxisMetrics {
+  const safeTrack = Math.max(0, trackLen);
+  const viewSpan = Math.max(1, viewMax - viewMin);
+  const totalMin = Math.min(contentMin, viewMin);
+  const totalMax = Math.max(contentMax, viewMax);
+  const totalSpan = Math.max(viewSpan, totalMax - totalMin);
+  const visible = safeTrack >= 40 && totalSpan > viewSpan * 1.02;
+
+  if (!visible) {
+    return {
+      visible: false,
+      trackLen: safeTrack,
+      thumbLen: safeTrack,
+      thumbPos: 0,
+      maxThumbPos: 0,
+      totalMin,
+      totalMax,
+      viewSpan,
+    };
+  }
+
+  const thumbLen = Math.max(28, Math.min(safeTrack, (viewSpan / totalSpan) * safeTrack));
+  const maxThumbPos = Math.max(0, safeTrack - thumbLen);
+  const scrollRange = Math.max(1e-6, totalSpan - viewSpan);
+  const ratio = Math.max(0, Math.min(1, (viewMin - totalMin) / scrollRange));
+
+  return {
+    visible: true,
+    trackLen: safeTrack,
+    thumbLen,
+    thumbPos: ratio * maxThumbPos,
+    maxThumbPos,
+    totalMin,
+    totalMax,
+    viewSpan,
+  };
+}
+
+export function computeCanvasScrollMetrics(
+  layout: MindMapLayout,
+  transform: ViewportTransform,
+  viewportW: number,
+  viewportH: number,
+  verticalTrackLen: number,
+  horizontalTrackLen: number
+): CanvasScrollMetrics {
+  const scale = Math.max(0.05, transform.scale);
+  const padX = Math.max(80, (viewportW * 0.2) / scale);
+  const padY = Math.max(80, (viewportH * 0.2) / scale);
+  const bounds = layout.bounds;
+
+  const viewMinX = -transform.x / scale;
+  const viewMaxX = (viewportW - transform.x) / scale;
+  const viewMinY = -transform.y / scale;
+  const viewMaxY = (viewportH - transform.y) / scale;
+
+  return {
+    vertical: computeAxisScrollMetrics(
+      bounds.minY - padY,
+      bounds.maxY + padY,
+      viewMinY,
+      viewMaxY,
+      verticalTrackLen
+    ),
+    horizontal: computeAxisScrollMetrics(
+      bounds.minX - padX,
+      bounds.maxX + padX,
+      viewMinX,
+      viewMaxX,
+      horizontalTrackLen
+    ),
+  };
 }
 
 /* ---------- 离屏高清 PNG 导出（自动防超限） ---------- */

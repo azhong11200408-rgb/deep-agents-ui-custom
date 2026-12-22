@@ -12,12 +12,17 @@ import {
   AlertCircle,
   Check,
   ChevronDown,
+  ChevronUp,
   Copy,
   Download,
   Focus,
+  HelpCircle,
+  ListTree,
   Loader2,
+  Map as MapIcon,
   Maximize2,
   Minimize2,
+  Mouse,
   Pencil,
   Plus,
   Redo2,
@@ -46,17 +51,30 @@ import {
   type XmindTreeNode,
 } from "@/app/utils/xmindTransform";
 import {
+  buildOutlineBranches,
+  computeCanvasScrollMetrics,
   computeFitTransform,
   computeFocusNodeTransform,
   exportMindMapPng,
   getMindMapTheme,
   hitTestMindMap,
   layoutMindMapTree,
+  minimapPointToTransform,
   renderMindMapCanvas,
+  renderMindMapMinimap,
   worldRectToScreenRect,
+  type LayoutNode,
+  type MindMapLayout,
+  type OutlineBranchItem,
   type Rect,
+  type ScrollbarAxisMetrics,
   type ViewportTransform,
 } from "@/app/utils/canvasMindMap";
+import {
+  MindMapMinimap,
+  MindMapOutlinePanel,
+  MindMapScrollbars,
+} from "@/app/components/MindMapNavigator";
 import {
   addCaseStep,
   addOpenQuestion,
@@ -82,10 +100,92 @@ const PRIORITIES: Priority[] = ["P0", "P1", "P2", "P3"];
 const CATEGORIES = Object.keys(CATEGORY_LABELS) as CaseCategory[];
 const MIN_SCALE = 0.12;
 const MAX_SCALE = 3;
+const MINIMAP_W = 168;
+const MINIMAP_H = 112;
+const WHEEL_MODE_STORAGE_KEY = "deepagents:mindmap:wheel-mode";
+const MINIMAP_STORAGE_KEY = "deepagents:mindmap:show-minimap";
+
+type WheelMode = "pan" | "zoom";
 
 interface SelectedNodeState {
   id: string;
   meta: XmindNodeMeta;
+  /** 点击画布节点时默认打开右侧详情抽屉；目录跳转等场景若抽屉原本未展开可保持画布通透 */
+  openDrawer?: boolean;
+}
+
+interface SearchHitItem {
+  nodeId: string;
+  meta: XmindNodeMeta;
+  ancestorIds: string[];
+}
+
+function collectSearchHits(
+  root: XmindTreeNode,
+  rawKeyword: string
+): SearchHitItem[] {
+  const kw = rawKeyword.trim().toLowerCase();
+  if (!kw) return [];
+  const hits: SearchHitItem[] = [];
+  const walk = (node: XmindTreeNode, depth: number, ancestors: string[]) => {
+    if (depth > 0 && node.data.text.toLowerCase().includes(kw)) {
+      hits.push({
+        nodeId: node.id,
+        meta: node.data.meta,
+        ancestorIds: ancestors,
+      });
+    }
+    if (node.children.length === 0) return;
+    const nextAncestors = [...ancestors, node.id];
+    for (let i = 0; i < node.children.length; i++) {
+      walk(node.children[i], depth + 1, nextAncestors);
+    }
+  };
+  walk(root, 0, []);
+  return hits;
+}
+
+function findDirectionalNode(
+  layout: MindMapLayout,
+  current: LayoutNode,
+  direction: "up" | "down" | "left" | "right"
+): LayoutNode | null {
+  if (direction === "left") {
+    return current.parent;
+  }
+  if (direction === "right") {
+    return current.children[0] ?? null;
+  }
+  const step = direction === "down" ? 1 : -1;
+  if (current.parent) {
+    const siblings = current.parent.children;
+    const idx = siblings.indexOf(current);
+    if (idx >= 0) {
+      const sibling = siblings[idx + step];
+      if (sibling) return sibling;
+    }
+  }
+  // 跨分支连续浏览同层节点（如审阅完 TP-001 末条用例后按 ↓ 直接跳到 TP-002 首条用例）
+  const sameDepth = layout.nodes.filter((n) => n.depth === current.depth);
+  const pos = sameDepth.indexOf(current);
+  if (pos >= 0 && sameDepth[pos + step]) {
+    return sameDepth[pos + step];
+  }
+  // 若相邻分支已收起，退回定位到相邻父级节点
+  if (current.depth > 1) {
+    const parentDepthNodes = layout.nodes.filter(
+      (n) => n.depth === current.depth - 1
+    );
+    if (step > 0) {
+      return parentDepthNodes.find((n) => n.y > current.y) ?? null;
+    }
+    for (let i = parentDepthNodes.length - 1; i >= 0; i--) {
+      if (parentDepthNodes[i].y < current.y) {
+        return parentDepthNodes[i];
+      }
+    }
+  }
+  return null;
 }
 
 interface InlineEditState {
@@ -143,15 +243,19 @@ function QuickActionIcon({ icon }: { icon: QuickActionSpec["icon"] }) {
 }
 
 function XmindCanvas({
-  tree,
+  layout,
   title,
   highlightKeyword,
   fitTriggerKey,
-  expandOverrides,
   onToggleExpand,
   selectedNode,
   onNodeSelect,
   detailOpen,
+  leftOverlayInset,
+  wheelMode,
+  onToggleWheelMode,
+  showMinimap,
+  onToggleMinimap,
   focusRequest,
   onStartInlineEdit,
   inlineEdit,
@@ -162,15 +266,19 @@ function XmindCanvas({
   onConfirmDelete,
   onCancelDelete,
 }: {
-  tree: XmindTreeNode;
+  layout: MindMapLayout;
   title: string;
   highlightKeyword: string;
   fitTriggerKey: string;
-  expandOverrides: ReadonlyMap<string, boolean>;
   onToggleExpand: (nodeId: string, nextExpanded: boolean) => void;
   selectedNode: SelectedNodeState | null;
   onNodeSelect: (nodeId: string | null, meta: XmindNodeMeta | null) => void;
   detailOpen: boolean;
+  leftOverlayInset: number;
+  wheelMode: WheelMode;
+  onToggleWheelMode: () => void;
+  showMinimap: boolean;
+  onToggleMinimap: () => void;
   focusRequest: FocusRequest | null;
   onStartInlineEdit: (
     nodeId: string,
@@ -187,18 +295,22 @@ function XmindCanvas({
 }) {
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const minimapCanvasRef = useRef<HTMLCanvasElement>(null);
+  const vTrackRef = useRef<HTMLDivElement>(null);
+  const vThumbRef = useRef<HTMLDivElement>(null);
+  const hTrackRef = useRef<HTMLDivElement>(null);
+  const hThumbRef = useRef<HTMLDivElement>(null);
+  const zoomLabelRef = useRef<HTMLButtonElement>(null);
   const floatingBarRef = useRef<HTMLDivElement>(null);
   const inlineInputRef = useRef<HTMLTextAreaElement>(null);
   const inlineCancelledRef = useRef(false);
   const [inlineDraft, setInlineDraft] = useState("");
   const [dark, setDark] = useState(detectDarkMode);
   const [exporting, setExporting] = useState(false);
+  const [showShortcuts, setShowShortcuts] = useState(false);
+  const [wideForSideMinimap, setWideForSideMinimap] = useState(true);
 
   const theme = useMemo(() => getMindMapTheme(dark), [dark]);
-  const layout = useMemo(
-    () => layoutMindMapTree(tree, expandOverrides),
-    [tree, expandOverrides]
-  );
 
   // 持久视图状态（存 ref 以实现 60fps 零 React 重渲染拖拽缩放）
   const sizeRef = useRef<{ w: number; h: number }>({ w: 0, h: 0 });
@@ -211,6 +323,19 @@ function XmindCanvas({
     nodeId: string;
     screenX: number;
     screenY: number;
+  } | null>(null);
+  const scrollMetricsRef = useRef<{
+    vertical: ScrollbarAxisMetrics;
+    horizontal: ScrollbarAxisMetrics;
+  } | null>(null);
+  const scrollDragRef = useRef<{
+    axis: "vertical" | "horizontal";
+    grabOffset: number;
+    trackStart: number;
+    maxThumbPos: number;
+    totalMin: number;
+    totalMax: number;
+    viewSpan: number;
   } | null>(null);
 
   // 悬停与拖拽状态
@@ -242,6 +367,9 @@ function XmindCanvas({
   const selectedIdRef = useRef(selectedNode?.id ?? null);
   const highlightRef = useRef(highlightKeyword);
   const detailOpenRef = useRef(detailOpen);
+  const leftOverlayInsetRef = useRef(leftOverlayInset);
+  const wheelModeRef = useRef(wheelMode);
+  const showMinimapRef = useRef(showMinimap);
   const inlineEditRef = useRef(inlineEdit);
   const onNodeSelectRef = useRef(onNodeSelect);
   const onToggleExpandRef = useRef(onToggleExpand);
@@ -253,6 +381,9 @@ function XmindCanvas({
   selectedIdRef.current = selectedNode?.id ?? null;
   highlightRef.current = highlightKeyword;
   detailOpenRef.current = detailOpen;
+  leftOverlayInsetRef.current = leftOverlayInset;
+  wheelModeRef.current = wheelMode;
+  showMinimapRef.current = showMinimap;
   inlineEditRef.current = inlineEdit;
   onNodeSelectRef.current = onNodeSelect;
   onToggleExpandRef.current = onToggleExpand;
@@ -307,6 +438,77 @@ function XmindCanvas({
     bar.style.pointerEvents = "auto";
   }, []);
 
+  const syncNavigationOverlays = useCallback((w: number, h: number, dpr: number) => {
+    const t = transformRef.current;
+    if (zoomLabelRef.current) {
+      zoomLabelRef.current.textContent = `${Math.round(t.scale * 100)}%`;
+    }
+
+    const miniCanvas = minimapCanvasRef.current;
+    if (miniCanvas && showMinimapRef.current) {
+      const targetMW = Math.max(1, Math.round(MINIMAP_W * dpr));
+      const targetMH = Math.max(1, Math.round(MINIMAP_H * dpr));
+      if (miniCanvas.width !== targetMW || miniCanvas.height !== targetMH) {
+        miniCanvas.width = targetMW;
+        miniCanvas.height = targetMH;
+      }
+      const mCtx = miniCanvas.getContext("2d");
+      if (mCtx) {
+        renderMindMapMinimap(
+          mCtx,
+          MINIMAP_W,
+          MINIMAP_H,
+          dpr,
+          layoutRef.current,
+          t,
+          w,
+          h,
+          themeRef.current,
+          {
+            selectedNodeId: selectedIdRef.current,
+            highlightKeyword: highlightRef.current,
+          }
+        );
+      }
+    }
+
+    const vTrack = vTrackRef.current;
+    const vThumb = vThumbRef.current;
+    const hTrack = hTrackRef.current;
+    const hThumb = hThumbRef.current;
+    if (vTrack && vThumb && hTrack && hThumb) {
+      const metrics = computeCanvasScrollMetrics(
+        layoutRef.current,
+        t,
+        w,
+        h,
+        vTrack.clientHeight,
+        hTrack.clientWidth
+      );
+      scrollMetricsRef.current = metrics;
+
+      if (metrics.vertical.visible) {
+        vTrack.style.opacity = "1";
+        vTrack.style.pointerEvents = "auto";
+        vThumb.style.height = `${Math.round(metrics.vertical.thumbLen)}px`;
+        vThumb.style.transform = `translate3d(0, ${Math.round(metrics.vertical.thumbPos)}px, 0)`;
+      } else {
+        vTrack.style.opacity = "0";
+        vTrack.style.pointerEvents = "none";
+      }
+
+      if (metrics.horizontal.visible) {
+        hTrack.style.opacity = "1";
+        hTrack.style.pointerEvents = "auto";
+        hThumb.style.width = `${Math.round(metrics.horizontal.thumbLen)}px`;
+        hThumb.style.transform = `translate3d(${Math.round(metrics.horizontal.thumbPos)}px, 0, 0)`;
+      } else {
+        hTrack.style.opacity = "0";
+        hTrack.style.pointerEvents = "none";
+      }
+    }
+  }, []);
+
   const drawNow = useCallback(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -337,7 +539,8 @@ function XmindCanvas({
       }
     );
     syncFloatingBarPosition();
-  }, [syncFloatingBarPosition]);
+    syncNavigationOverlays(w, h, dpr);
+  }, [syncFloatingBarPosition, syncNavigationOverlays]);
 
   const scheduleDraw = useCallback(() => {
     if (rafIdRef.current) return;
@@ -385,6 +588,10 @@ function XmindCanvas({
       const prev = sizeRef.current;
       if (prev.w === nextW && prev.h === nextH) return;
       sizeRef.current = { w: nextW, h: nextH };
+      setWideForSideMinimap((prevWide) => {
+        const nextWide = nextW >= 600;
+        return prevWide === nextWide ? prevWide : nextWide;
+      });
 
       if (!hasFittedRef.current || !userInteractedRef.current) {
         transformRef.current = computeFitTransform(
@@ -438,12 +645,14 @@ function XmindCanvas({
       if (targetNode) {
         handledFocusTokenRef.current = focusRequest.token;
         const rightInset = detailOpenRef.current ? 388 : 0;
+        const leftInset = leftOverlayInsetRef.current;
         transformRef.current = computeFocusNodeTransform(
           targetNode,
           transformRef.current,
           w,
           h,
-          rightInset
+          rightInset,
+          leftInset
         );
         hasFittedRef.current = true;
         userInteractedRef.current = true;
@@ -489,7 +698,7 @@ function XmindCanvas({
     drawNow();
   }, [layout, fitTriggerKey, focusRequest, drawNow]);
 
-  // 主题、选中态、操作条内容或高亮关键词变化时同步重绘与定位
+  // 主题、选中态、小地图开关、操作条内容或高亮关键词变化时同步重绘与定位
   useEffect(() => {
     scheduleDraw();
   }, [
@@ -497,13 +706,16 @@ function XmindCanvas({
     selectedNode,
     highlightKeyword,
     detailOpen,
+    leftOverlayInset,
+    showMinimap,
+    wideForSideMinimap,
     inlineEdit,
     quickActions,
     deleteConfirmHint,
     scheduleDraw,
   ]);
 
-  // 滚轮围绕鼠标指针平滑缩放
+  // 滚轮智能交互（默认方案 A：普通滚轮上下滚动，Shift+滚轮横滚，Ctrl/Cmd+滚轮及触控板捏合缩放；可一键切回滚轮缩放）
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -512,19 +724,59 @@ function XmindCanvas({
       if (inlineEditRef.current) {
         onCancelInlineEditRef.current();
       }
-      const rect = canvas.getBoundingClientRect();
-      const localX = event.clientX - rect.left;
-      const localY = event.clientY - rect.top;
+
+      let dx = event.deltaX;
+      let dy = event.deltaY;
+      if (event.deltaMode === 1) {
+        dx *= 18;
+        dy *= 18;
+      } else if (event.deltaMode === 2) {
+        dx *= Math.max(240, sizeRef.current.w * 0.85);
+        dy *= Math.max(240, sizeRef.current.h * 0.85);
+      }
+
+      const isPinchOrModZoom = event.ctrlKey || event.metaKey;
+      const shouldZoom =
+        wheelModeRef.current === "zoom"
+          ? !event.shiftKey
+          : isPinchOrModZoom;
+
+      if (shouldZoom) {
+        const rect = canvas.getBoundingClientRect();
+        const localX = event.clientX - rect.left;
+        const localY = event.clientY - rect.top;
+        const prev = transformRef.current;
+        const clampedDelta = Math.max(-180, Math.min(180, dy));
+        const sensitivity =
+          isPinchOrModZoom && Math.abs(dy) < 40 ? 0.0045 : 0.0016;
+        const factor = Math.exp(-clampedDelta * sensitivity);
+        const nextScale = Math.min(
+          MAX_SCALE,
+          Math.max(MIN_SCALE, prev.scale * factor)
+        );
+        if (nextScale === prev.scale) return;
+        const ratio = nextScale / prev.scale;
+        transformRef.current = {
+          scale: nextScale,
+          x: localX - (localX - prev.x) * ratio,
+          y: localY - (localY - prev.y) * ratio,
+        };
+        userInteractedRef.current = true;
+        scheduleDraw();
+        return;
+      }
+
+      let panX = dx;
+      let panY = dy;
+      if (event.shiftKey && Math.abs(dx) < Math.abs(dy)) {
+        panX = dy;
+        panY = 0;
+      }
       const prev = transformRef.current;
-      const clampedDelta = Math.max(-180, Math.min(180, event.deltaY));
-      const factor = Math.exp(-clampedDelta * 0.0016);
-      const nextScale = Math.min(MAX_SCALE, Math.max(MIN_SCALE, prev.scale * factor));
-      if (nextScale === prev.scale) return;
-      const ratio = nextScale / prev.scale;
       transformRef.current = {
-        scale: nextScale,
-        x: localX - (localX - prev.x) * ratio,
-        y: localY - (localY - prev.y) * ratio,
+        scale: prev.scale,
+        x: prev.x - panX,
+        y: prev.y - panY,
       };
       userInteractedRef.current = true;
       scheduleDraw();
@@ -556,6 +808,126 @@ function XmindCanvas({
     [scheduleDraw]
   );
 
+  const resetZoom100 = useCallback(() => {
+    const { w, h } = sizeRef.current;
+    if (w <= 0 || h <= 0) return;
+    const prev = transformRef.current;
+    if (Math.abs(prev.scale - 1) < 0.01) return;
+    const cx = w / 2;
+    const cy = h / 2;
+    const ratio = 1 / prev.scale;
+    transformRef.current = {
+      scale: 1,
+      x: cx - (cx - prev.x) * ratio,
+      y: cy - (cy - prev.y) * ratio,
+    };
+    userInteractedRef.current = true;
+    scheduleDraw();
+  }, [scheduleDraw]);
+
+  const applyScrollPosition = useCallback(
+    (
+      axis: "vertical" | "horizontal",
+      nextThumbPos: number,
+      snap: {
+        maxThumbPos: number;
+        totalMin: number;
+        totalMax: number;
+        viewSpan: number;
+      }
+    ) => {
+      if (snap.maxThumbPos <= 0) return;
+      const clampedPos = Math.max(0, Math.min(snap.maxThumbPos, nextThumbPos));
+      const ratio = clampedPos / snap.maxThumbPos;
+      const scrollRange = Math.max(0, snap.totalMax - snap.totalMin - snap.viewSpan);
+      const nextViewMin = snap.totalMin + ratio * scrollRange;
+      const prev = transformRef.current;
+      transformRef.current =
+        axis === "vertical"
+          ? { ...prev, y: -nextViewMin * prev.scale }
+          : { ...prev, x: -nextViewMin * prev.scale };
+      userInteractedRef.current = true;
+      scheduleDraw();
+    },
+    [scheduleDraw]
+  );
+
+  const handleBeginScrollDrag = useCallback(
+    (axis: "vertical" | "horizontal", clientCoord: number, isThumb: boolean) => {
+      const track = axis === "vertical" ? vTrackRef.current : hTrackRef.current;
+      const metrics = scrollMetricsRef.current?.[axis];
+      if (!track || !metrics || !metrics.visible) return;
+      if (inlineEditRef.current) {
+        onCancelInlineEditRef.current();
+      }
+      const rect = track.getBoundingClientRect();
+      const trackStart = axis === "vertical" ? rect.top : rect.left;
+      const localCoord = clientCoord - trackStart;
+      const grabOffset = isThumb
+        ? localCoord - metrics.thumbPos
+        : metrics.thumbLen / 2;
+
+      const snap = {
+        axis,
+        grabOffset,
+        trackStart,
+        maxThumbPos: metrics.maxThumbPos,
+        totalMin: metrics.totalMin,
+        totalMax: metrics.totalMax,
+        viewSpan: metrics.viewSpan,
+      };
+      scrollDragRef.current = snap;
+
+      if (!isThumb) {
+        applyScrollPosition(axis, localCoord - grabOffset, snap);
+      }
+    },
+    [applyScrollPosition]
+  );
+
+  const handleMoveScrollDrag = useCallback(
+    (axis: "vertical" | "horizontal", clientCoord: number) => {
+      const snap = scrollDragRef.current;
+      if (!snap || snap.axis !== axis) return;
+      const nextThumbPos = clientCoord - snap.trackStart - snap.grabOffset;
+      applyScrollPosition(axis, nextThumbPos, snap);
+    },
+    [applyScrollPosition]
+  );
+
+  const handleEndScrollDrag = useCallback((axis: "vertical" | "horizontal") => {
+    if (scrollDragRef.current?.axis === axis) {
+      scrollDragRef.current = null;
+    }
+  }, []);
+
+  const handleMinimapNavigate = useCallback(
+    (mx: number, my: number, mw: number, mh: number) => {
+      const { w, h } = sizeRef.current;
+      if (w <= 0 || h <= 0) return;
+      if (inlineEditRef.current) {
+        onCancelInlineEditRef.current();
+      }
+      const rightInset = detailOpenRef.current ? 388 : 0;
+      const leftInset = leftOverlayInsetRef.current;
+      transformRef.current = minimapPointToTransform(
+        mx,
+        my,
+        mw,
+        mh,
+        layoutRef.current,
+        transformRef.current,
+        w,
+        h,
+        rightInset,
+        leftInset
+      );
+      userInteractedRef.current = true;
+      scheduleDraw();
+    },
+    [scheduleDraw]
+  );
+
   const fitView = useCallback(() => {
     const { w, h } = sizeRef.current;
     if (w <= 0 || h <= 0) return;
@@ -568,6 +940,7 @@ function XmindCanvas({
   const handlePointerDown = useCallback(
     (event: React.PointerEvent<HTMLCanvasElement>) => {
       if (event.button !== 0) return;
+      setShowShortcuts(false);
       const canvas = canvasRef.current;
       if (!canvas) return;
       canvas.setPointerCapture(event.pointerId);
@@ -886,7 +1259,32 @@ function XmindCanvas({
         </div>
       )}
 
-      <div className="absolute bottom-3 left-3 z-10 flex items-center gap-1 rounded-lg border border-border bg-card/95 p-1 shadow-sm backdrop-blur">
+      <MindMapScrollbars
+        vTrackRef={vTrackRef}
+        vThumbRef={vThumbRef}
+        hTrackRef={hTrackRef}
+        hThumbRef={hThumbRef}
+        rightOffset={detailOpen && wideForSideMinimap ? 396 : 3}
+        onBeginScrollDrag={handleBeginScrollDrag}
+        onMoveScrollDrag={handleMoveScrollDrag}
+        onEndScrollDrag={handleEndScrollDrag}
+      />
+
+      {showMinimap && (!detailOpen || wideForSideMinimap) && (
+        <MindMapMinimap
+          canvasRef={minimapCanvasRef}
+          width={MINIMAP_W}
+          height={MINIMAP_H}
+          rightOffset={detailOpen ? 408 : 16}
+          onNavigate={handleMinimapNavigate}
+          onClose={onToggleMinimap}
+        />
+      )}
+
+      <div
+        onPointerDown={(event) => event.stopPropagation()}
+        className="absolute bottom-4 left-3 z-10 flex items-center gap-0.5 rounded-lg border border-border bg-card/95 p-1 shadow-sm backdrop-blur"
+      >
         <button
           type="button"
           title="缩小"
@@ -895,6 +1293,16 @@ function XmindCanvas({
           onClick={() => zoomAtCenter(1 / 1.2)}
         >
           <ZoomOut size={14} />
+        </button>
+        <button
+          ref={zoomLabelRef}
+          type="button"
+          title="点击重置为 100%"
+          aria-label="当前缩放比例，点击重置为 100%"
+          onClick={resetZoom100}
+          className="flex h-7 min-w-[40px] items-center justify-center rounded px-1 text-[11px] tabular-nums text-muted-foreground hover:bg-accent hover:text-foreground"
+        >
+          100%
         </button>
         <button
           type="button"
@@ -914,6 +1322,48 @@ function XmindCanvas({
         >
           <Focus size={14} />
         </button>
+
+        <span
+          aria-hidden="true"
+          className="mx-0.5 h-4 w-px bg-border"
+        />
+
+        <button
+          type="button"
+          aria-pressed={wheelMode === "pan"}
+          title={
+            wheelMode === "pan"
+              ? "当前：滚轮上下滚动，Shift+滚轮横滚，Ctrl/Cmd+滚轮（或双指捏合）缩放。点击切换为滚轮直接缩放"
+              : "当前：滚轮直接缩放，Shift+滚轮滚动。点击切换为滚轮上下滚动"
+          }
+          onClick={onToggleWheelMode}
+          className={cn(
+            "flex h-7 items-center gap-1 rounded px-2 text-[11px] transition-colors",
+            wheelMode === "pan"
+              ? "bg-primary/10 font-medium text-primary hover:bg-primary/15"
+              : "text-foreground hover:bg-accent"
+          )}
+        >
+          <Mouse size={12} />
+          {wheelMode === "pan" ? "滚轮:滚动" : "滚轮:缩放"}
+        </button>
+
+        <button
+          type="button"
+          aria-pressed={showMinimap}
+          title={showMinimap ? "隐藏缩略小地图" : "显示缩略小地图"}
+          aria-label={showMinimap ? "隐藏缩略小地图" : "显示缩略小地图"}
+          onClick={onToggleMinimap}
+          className={cn(
+            "flex h-7 w-7 items-center justify-center rounded transition-colors",
+            showMinimap
+              ? "bg-primary/10 text-primary hover:bg-primary/15"
+              : "text-muted-foreground hover:bg-accent hover:text-foreground"
+          )}
+        >
+          <MapIcon size={13} />
+        </button>
+
         <button
           type="button"
           title="导出 PNG"
@@ -925,6 +1375,62 @@ function XmindCanvas({
           <Download size={13} />
           PNG
         </button>
+
+        <div className="relative">
+          <button
+            type="button"
+            aria-expanded={showShortcuts}
+            title="操作与快捷键说明"
+            aria-label="操作与快捷键说明"
+            onClick={() => setShowShortcuts((prev) => !prev)}
+            className={cn(
+              "flex h-7 w-7 items-center justify-center rounded transition-colors",
+              showShortcuts
+                ? "bg-accent text-foreground"
+                : "text-muted-foreground hover:bg-accent hover:text-foreground"
+            )}
+          >
+            <HelpCircle size={13} />
+          </button>
+          {showShortcuts && (
+            <div className="absolute bottom-9 left-0 z-30 w-64 rounded-lg border border-border bg-popover p-2.5 text-[11px] text-popover-foreground shadow-xl">
+              <div className="mb-1.5 flex items-center justify-between font-medium text-foreground">
+                <span>浏览与编辑快捷键</span>
+                <button
+                  type="button"
+                  onClick={() => setShowShortcuts(false)}
+                  className="rounded p-0.5 text-muted-foreground hover:text-foreground"
+                >
+                  <X size={12} />
+                </button>
+              </div>
+              <div className="space-y-1 text-muted-foreground">
+                <p>
+                  <span className="font-medium text-foreground">滚轮</span>：
+                  {wheelMode === "pan"
+                    ? "上下滚动 · Shift 横滚 · Ctrl 缩放"
+                    : "缩放 · Shift 滚动"}
+                </p>
+                <p>
+                  <span className="font-medium text-foreground">↑ ↓ ← →</span>
+                  ：逐节点审阅漫游 · <span className="font-medium text-foreground">Space</span> 折叠/展开
+                </p>
+                <p>
+                  <span className="font-medium text-foreground">双击 / F2</span>
+                  ：原位改字 · <span className="font-medium text-foreground">Tab</span> 子节点
+                </p>
+                <p>
+                  <span className="font-medium text-foreground">Enter</span>
+                  ：同级节点 · <span className="font-medium text-foreground">Delete</span> 删除
+                </p>
+                <p>
+                  <span className="font-medium text-foreground">Ctrl+Z / Y</span>
+                  ：撤销/重做 · <span className="font-medium text-foreground">Ctrl+S</span> 保存
+                </p>
+              </div>
+            </div>
+          )}
+        </div>
       </div>
     </div>
   );
@@ -981,7 +1487,81 @@ export default function TestCaseXmindView({
   const [expandOverrides, setExpandOverrides] = useState<Map<string, boolean>>(
     () => new Map()
   );
+  const [wheelMode, setWheelMode] = useState<WheelMode>("pan");
+  const [showMinimap, setShowMinimap] = useState(true);
+  const [outlineOpen, setOutlineOpen] = useState(false);
+  const [focusSingleBranch, setFocusSingleBranch] = useState(false);
+  const [activeSearchIdx, setActiveSearchIdx] = useState(0);
+  const [isWideStage, setIsWideStage] = useState(false);
+  const stageRef = useRef<HTMLDivElement>(null);
+  const userToggledOutlineRef = useRef(false);
   const focusTokenRef = useRef(0);
+
+  // 客户端恢复滚轮模式与小地图偏好（避免 SSR 水合不一致）
+  useEffect(() => {
+    try {
+      const savedWheel = window.localStorage.getItem(WHEEL_MODE_STORAGE_KEY);
+      if (savedWheel === "pan" || savedWheel === "zoom") {
+        setWheelMode(savedWheel);
+      }
+      const savedMinimap = window.localStorage.getItem(MINIMAP_STORAGE_KEY);
+      if (savedMinimap === "0") {
+        setShowMinimap(false);
+      } else if (savedMinimap === "1") {
+        setShowMinimap(true);
+      }
+    } catch {
+      // 忽略隐私模式或禁用 storage 的报错
+    }
+  }, []);
+
+  // 监测舞台宽度：宽屏（>=860px）大纲目录停靠左侧，窄屏浮层展开不挤压画布
+  useEffect(() => {
+    const stage = stageRef.current;
+    if (!stage) return;
+    const syncWidth = (w: number) => {
+      setIsWideStage((prev) => {
+        const next = w >= 860;
+        return prev === next ? prev : next;
+      });
+    };
+    syncWidth(stage.clientWidth);
+    const observer = new ResizeObserver((entries) => {
+      const entry = entries[0];
+      syncWidth(entry ? entry.contentRect.width : stage.clientWidth);
+    });
+    observer.observe(stage);
+    return () => observer.disconnect();
+  }, []);
+
+  const handleToggleWheelMode = useCallback(() => {
+    setWheelMode((prev) => {
+      const next: WheelMode = prev === "pan" ? "zoom" : "pan";
+      try {
+        window.localStorage.setItem(WHEEL_MODE_STORAGE_KEY, next);
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  }, []);
+
+  const handleToggleMinimap = useCallback(() => {
+    setShowMinimap((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem(MINIMAP_STORAGE_KEY, next ? "1" : "0");
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  }, []);
+
+  const handleToggleOutline = useCallback(() => {
+    userToggledOutlineRef.current = true;
+    setOutlineOpen((prev) => !prev);
+  }, []);
 
   const effectiveQuery = highlightQuery ?? query;
   const isFiltered =
@@ -1018,10 +1598,12 @@ export default function TestCaseXmindView({
   // 切换套件时重置局部状态
   useEffect(() => {
     setExpandOverrides(new Map());
+    setFocusSingleBranch(false);
     setSelectedNode(null);
     setDrawerEditing(false);
     setInlineEdit(null);
     setConfirmDeletePointId(null);
+    setActiveSearchIdx(0);
   }, [suite.suite_id]);
 
   const tree = useMemo(
@@ -1034,6 +1616,45 @@ export default function TestCaseXmindView({
       }),
     [suite, filteredCases, groupBy, expandLevel, includeQuestions, isFiltered]
   );
+
+  const layout = useMemo(
+    () => layoutMindMapTree(tree, expandOverrides),
+    [tree, expandOverrides]
+  );
+
+  const outlineBranches = useMemo(() => buildOutlineBranches(tree), [tree]);
+
+  const searchHits = useMemo(
+    () => collectSearchHits(tree, effectiveQuery),
+    [tree, effectiveQuery]
+  );
+
+  useEffect(() => {
+    setActiveSearchIdx(0);
+  }, [effectiveQuery, suite.suite_id, groupBy]);
+
+  // 全屏模式下若用户未手动关闭目录且存在多个分支，自动停靠展示大纲目录
+  useEffect(() => {
+    if (userToggledOutlineRef.current) return;
+    if (fullscreen && outlineBranches.length > 1) {
+      setOutlineOpen(true);
+    } else if (!fullscreen) {
+      setOutlineOpen(false);
+    }
+  }, [fullscreen, outlineBranches.length]);
+
+  const activeBranchId = useMemo(() => {
+    if (!selectedNode) return null;
+    let node = layout.nodeById.get(selectedNode.id) ?? null;
+    while (node && node.depth > 1) {
+      node = node.parent;
+    }
+    if (node && node.depth === 1) return node.id;
+    if (selectedNode.meta.pointId && groupBy === "point") {
+      return `point:${selectedNode.meta.pointId}`;
+    }
+    return null;
+  }, [selectedNode, layout, groupBy]);
 
   const fitTriggerKey = `${suite.suite_id}|${groupBy}|${expandLevel}|${includeQuestions}|${priorityFilter}|${categoryFilter}|${effectiveQuery}`;
 
@@ -1070,6 +1691,7 @@ export default function TestCaseXmindView({
   const handleGroupByChange = useCallback((value: XmindGroupBy) => {
     setGroupBy(value);
     setExpandOverrides(new Map());
+    setFocusSingleBranch(false);
     setSelectedNode(null);
     setDrawerEditing(false);
     setInlineEdit(null);
@@ -1079,7 +1701,98 @@ export default function TestCaseXmindView({
   const handleExpandLevelChange = useCallback((value: XmindExpandLevel) => {
     setExpandLevel(value);
     setExpandOverrides(new Map());
+    setFocusSingleBranch(false);
   }, []);
+
+  const applySingleBranchExpand = useCallback(
+    (targetBranchId: string) => {
+      setExpandOverrides(() => {
+        const next = new Map<string, boolean>();
+        next.set(tree.id, true);
+        for (let i = 0; i < tree.children.length; i++) {
+          const branch = tree.children[i];
+          next.set(branch.id, branch.id === targetBranchId);
+        }
+        return next;
+      });
+    },
+    [tree]
+  );
+
+  const handleToggleFocusSingleBranch = useCallback(() => {
+    setFocusSingleBranch((prev) => {
+      const nextEnabled = !prev;
+      if (nextEnabled) {
+        const targetId = activeBranchId ?? tree.children[0]?.id;
+        if (targetId) {
+          applySingleBranchExpand(targetId);
+          requestFocus(targetId, false);
+        }
+      } else {
+        setExpandOverrides(new Map());
+      }
+      return nextEnabled;
+    });
+  }, [activeBranchId, tree, applySingleBranchExpand, requestFocus]);
+
+  const handleSelectOutlineBranch = useCallback(
+    (branch: OutlineBranchItem) => {
+      setConfirmDeletePointId(null);
+      setInlineEdit(null);
+      if (focusSingleBranch) {
+        applySingleBranchExpand(branch.id);
+      } else {
+        ensureExpanded([tree.id, branch.id]);
+      }
+      setSelectedNode((prev) => {
+        const keepDrawerOpen = Boolean(prev?.openDrawer && isWideStage);
+        if (prev?.id !== branch.id) {
+          setDrawerEditing(false);
+        }
+        return {
+          id: branch.id,
+          meta: branch.meta,
+          openDrawer: keepDrawerOpen,
+        };
+      });
+      requestFocus(branch.id, false);
+    },
+    [
+      focusSingleBranch,
+      applySingleBranchExpand,
+      ensureExpanded,
+      tree.id,
+      isWideStage,
+      requestFocus,
+    ]
+  );
+
+  const jumpToSearchHit = useCallback(
+    (delta: number) => {
+      if (searchHits.length === 0) return;
+      const safeCurrent = Math.min(activeSearchIdx, searchHits.length - 1);
+      const alreadyOnCurrent =
+        selectedNode?.id === searchHits[safeCurrent]?.nodeId;
+      const nextIdx = alreadyOnCurrent
+        ? ((safeCurrent + delta) % searchHits.length + searchHits.length) %
+          searchHits.length
+        : safeCurrent;
+      setActiveSearchIdx(nextIdx);
+      const hit = searchHits[nextIdx];
+      if (hit.ancestorIds.length > 0) {
+        ensureExpanded(hit.ancestorIds);
+      }
+      setConfirmDeletePointId(null);
+      setInlineEdit(null);
+      setSelectedNode((prev) => ({
+        id: hit.nodeId,
+        meta: hit.meta,
+        openDrawer: Boolean(prev?.openDrawer),
+      }));
+      requestFocus(hit.nodeId, false);
+    },
+    [searchHits, activeSearchIdx, selectedNode, ensureExpanded, requestFocus]
+  );
 
   const handleToggleExpand = useCallback(
     (nodeId: string, nextExpanded: boolean) => {
@@ -1100,7 +1813,7 @@ export default function TestCaseXmindView({
           if (prev?.id !== nodeId) {
             setDrawerEditing(false);
           }
-          return { id: nodeId, meta };
+          return { id: nodeId, meta, openDrawer: true };
         });
       } else {
         setSelectedNode(null);
@@ -1461,7 +2174,72 @@ export default function TestCaseXmindView({
         return;
       }
 
+      if (
+        !mod &&
+        !event.altKey &&
+        (event.key === "ArrowUp" ||
+          event.key === "ArrowDown" ||
+          event.key === "ArrowLeft" ||
+          event.key === "ArrowRight")
+      ) {
+        event.preventDefault();
+        if (!selectedNode) {
+          const initial = layout.root.children[0] ?? layout.root;
+          setSelectedNode({
+            id: initial.id,
+            meta: initial.source.data.meta,
+            openDrawer: false,
+          });
+          requestFocus(initial.id, false);
+          return;
+        }
+        const current = layout.nodeById.get(selectedNode.id);
+        if (!current) return;
+
+        if (event.key === "ArrowRight" && current.hasChildren && !current.expanded) {
+          handleToggleExpand(current.id, true);
+          requestFocus(current.id, false);
+          return;
+        }
+
+        const direction =
+          event.key === "ArrowUp"
+            ? "up"
+            : event.key === "ArrowDown"
+              ? "down"
+              : event.key === "ArrowLeft"
+                ? "left"
+                : "right";
+        const target = findDirectionalNode(layout, current, direction);
+        if (target) {
+          setConfirmDeletePointId(null);
+          setSelectedNode((prev) => {
+            if (prev?.id !== target.id) {
+              setDrawerEditing(false);
+            }
+            return {
+              id: target.id,
+              meta: target.source.data.meta,
+              openDrawer: Boolean(prev?.openDrawer),
+            };
+          });
+          requestFocus(target.id, false);
+        }
+        return;
+      }
+
       if (!selectedNode) return;
+
+      if (event.key === " " && !mod && !event.altKey) {
+        const current = layout.nodeById.get(selectedNode.id);
+        if (current && current.hasChildren && current.depth > 0) {
+          event.preventDefault();
+          handleToggleExpand(current.id, !current.expanded);
+          requestFocus(current.id, false);
+        }
+        return;
+      }
+
       const meta = selectedNode.meta;
 
       if (event.key === "F2" && isInlineEditableNode(meta)) {
@@ -1565,6 +2343,8 @@ export default function TestCaseXmindView({
     drawerEditing,
     fullscreen,
     selectedNode,
+    layout,
+    handleToggleExpand,
     caseById,
     caseCountByPoint,
     requestFocus,
@@ -1826,6 +2606,7 @@ export default function TestCaseXmindView({
 
   const showDetailDrawer = Boolean(
     selectedNode &&
+      selectedNode.openDrawer !== false &&
       (selectedNode.meta.nodeType === "case" ||
         selectedNode.meta.nodeType === "point")
   );
@@ -1889,10 +2670,49 @@ export default function TestCaseXmindView({
                 type="search"
                 value={query}
                 onChange={(event) => onQueryChange(event.target.value)}
-                placeholder="搜索用例、测试点或步骤"
+                onKeyDown={(event) => {
+                  if (event.nativeEvent.isComposing) return;
+                  if (event.key === "Enter" && effectiveQuery.trim().length > 0) {
+                    event.preventDefault();
+                    jumpToSearchHit(event.shiftKey ? -1 : 1);
+                  }
+                }}
+                placeholder="搜索用例、测试点或步骤（Enter 逐条定位）"
                 aria-label="搜索脑图测试用例"
-                className="h-8 w-full rounded-md border border-border bg-background pl-8 pr-2 text-xs text-foreground outline-none placeholder:text-muted-foreground focus:border-primary"
+                className={cn(
+                  "h-8 w-full rounded-md border border-border bg-background pl-8 text-xs text-foreground outline-none placeholder:text-muted-foreground focus:border-primary",
+                  effectiveQuery.trim().length > 0 ? "pr-28" : "pr-2"
+                )}
               />
+              {effectiveQuery.trim().length > 0 && (
+                <div className="absolute right-1.5 top-1/2 flex -translate-y-1/2 items-center gap-0.5 rounded bg-background/95 pl-1">
+                  <span className="px-1 text-[10px] tabular-nums text-muted-foreground">
+                    {searchHits.length > 0
+                      ? `${Math.min(activeSearchIdx + 1, searchHits.length)} / ${searchHits.length}`
+                      : "0 / 0"}
+                  </span>
+                  <button
+                    type="button"
+                    title="上一个匹配（Shift+Enter）"
+                    aria-label="上一个搜索匹配"
+                    disabled={searchHits.length === 0}
+                    onClick={() => jumpToSearchHit(-1)}
+                    className="flex h-5 w-5 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-35"
+                  >
+                    <ChevronUp size={12} />
+                  </button>
+                  <button
+                    type="button"
+                    title="下一个匹配（Enter）"
+                    aria-label="下一个搜索匹配"
+                    disabled={searchHits.length === 0}
+                    onClick={() => jumpToSearchHit(1)}
+                    className="flex h-5 w-5 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-35"
+                  >
+                    <ChevronDown size={12} />
+                  </button>
+                </div>
+              )}
             </div>
             {[
               {
@@ -1945,6 +2765,28 @@ export default function TestCaseXmindView({
           </div>
 
           <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5">
+            <button
+              type="button"
+              aria-pressed={outlineOpen}
+              title={
+                outlineOpen
+                  ? "收起左侧大纲目录"
+                  : "打开左侧大纲目录，快速跳转测试点或开启「仅展当前」"
+              }
+              onClick={handleToggleOutline}
+              className={cn(
+                "inline-flex h-7 items-center gap-1 rounded-md border px-2 text-[11px] transition-colors",
+                outlineOpen
+                  ? "border-primary/40 bg-primary/10 font-medium text-primary hover:bg-primary/15"
+                  : "border-border bg-card text-foreground hover:bg-accent"
+              )}
+            >
+              <ListTree size={13} />
+              目录
+              <span className="rounded-full bg-muted px-1.5 py-[1px] text-[10px] tabular-nums text-muted-foreground">
+                {outlineBranches.length}
+              </span>
+            </button>
             <div className="flex items-center gap-1">
               <span className="mr-0.5 text-[11px] text-muted-foreground">分组</span>
               <div className="flex rounded-md border border-border bg-background p-0.5">
@@ -2110,62 +2952,93 @@ export default function TestCaseXmindView({
           </div>
         </div>
 
-        <div className="relative min-h-[280px] flex-1 overflow-hidden rounded-lg border border-border bg-background">
-          <XmindCanvas
-            tree={tree}
-            title={suite.title}
-            highlightKeyword={effectiveQuery}
-            fitTriggerKey={fitTriggerKey}
-            expandOverrides={expandOverrides}
-            onToggleExpand={handleToggleExpand}
-            selectedNode={selectedNode}
-            onNodeSelect={handleNodeSelect}
-            detailOpen={showDetailDrawer}
-            focusRequest={focusRequest}
-            onStartInlineEdit={handleStartInlineEdit}
-            inlineEdit={inlineEdit}
-            onCommitInlineEdit={handleCommitInlineEdit}
-            onCancelInlineEdit={handleCancelInlineEdit}
-            quickActions={quickActions}
-            deleteConfirmHint={deleteConfirmHint}
-            onConfirmDelete={() => {
-              if (confirmDeletePointId) {
-                handleDeletePoint(confirmDeletePointId);
-              }
-            }}
-            onCancelDelete={() => setConfirmDeletePointId(null)}
-          />
-          {filteredCases.length === 0 && (
-            <div className="pointer-events-none absolute left-1/2 top-3 z-10 -translate-x-1/2 rounded-full border border-border bg-card px-3 py-1 text-xs text-muted-foreground shadow-sm">
-              没有匹配的测试用例
-            </div>
-          )}
-          <div className="pointer-events-none absolute bottom-3 right-3 z-10 hidden rounded-md border border-border/70 bg-card/85 px-2 py-1 text-[10px] text-muted-foreground backdrop-blur sm:block">
-            双击改字 · Tab 子节点 · Enter 同级 · Delete 删除
-          </div>
-          {showDetailDrawer && selectedNode && (
-            <TestCaseDetailDrawer
-              selection={selectedNode.meta}
-              points={suite.points}
-              caseById={caseById}
-              pointById={pointById}
-              caseCountByPoint={caseCountByPoint}
-              editing={drawerEditing}
-              onEditingChange={setDrawerEditing}
-              onClose={() => {
-                setDrawerEditing(false);
-                setSelectedNode(null);
-              }}
-              onSaveCase={handleSaveCaseFromDrawer}
-              onSavePoint={handleSavePointFromDrawer}
-              onAddCaseUnderPoint={(pid) =>
-                handleAddCase({ pointId: pid, openDrawerEditor: true })
-              }
-              onDuplicateCase={handleDuplicateCase}
-              onDeleteCase={handleDeleteCase}
-              onDeletePoint={handleDeletePoint}
+        <div
+          ref={stageRef}
+          className="relative flex min-h-[280px] flex-1 overflow-hidden rounded-lg border border-border bg-background"
+        >
+          {outlineOpen && isWideStage && (
+            <MindMapOutlinePanel
+              branches={outlineBranches}
+              activeBranchId={activeBranchId}
+              focusSingleBranch={focusSingleBranch}
+              onToggleFocusSingleBranch={handleToggleFocusSingleBranch}
+              onSelectBranch={handleSelectOutlineBranch}
+              onClose={handleToggleOutline}
+              floating={false}
             />
           )}
+
+          <div className="relative min-w-0 flex-1">
+            <XmindCanvas
+              layout={layout}
+              title={suite.title}
+              highlightKeyword={effectiveQuery}
+              fitTriggerKey={fitTriggerKey}
+              onToggleExpand={handleToggleExpand}
+              selectedNode={selectedNode}
+              onNodeSelect={handleNodeSelect}
+              detailOpen={showDetailDrawer}
+              leftOverlayInset={outlineOpen && !isWideStage ? 244 : 0}
+              wheelMode={wheelMode}
+              onToggleWheelMode={handleToggleWheelMode}
+              showMinimap={showMinimap}
+              onToggleMinimap={handleToggleMinimap}
+              focusRequest={focusRequest}
+              onStartInlineEdit={handleStartInlineEdit}
+              inlineEdit={inlineEdit}
+              onCommitInlineEdit={handleCommitInlineEdit}
+              onCancelInlineEdit={handleCancelInlineEdit}
+              quickActions={quickActions}
+              deleteConfirmHint={deleteConfirmHint}
+              onConfirmDelete={() => {
+                if (confirmDeletePointId) {
+                  handleDeletePoint(confirmDeletePointId);
+                }
+              }}
+              onCancelDelete={() => setConfirmDeletePointId(null)}
+            />
+
+            {outlineOpen && !isWideStage && (
+              <MindMapOutlinePanel
+                branches={outlineBranches}
+                activeBranchId={activeBranchId}
+                focusSingleBranch={focusSingleBranch}
+                onToggleFocusSingleBranch={handleToggleFocusSingleBranch}
+                onSelectBranch={handleSelectOutlineBranch}
+                onClose={handleToggleOutline}
+                floating={true}
+              />
+            )}
+
+            {filteredCases.length === 0 && (
+              <div className="pointer-events-none absolute left-1/2 top-3 z-10 -translate-x-1/2 rounded-full border border-border bg-card px-3 py-1 text-xs text-muted-foreground shadow-sm">
+                没有匹配的测试用例
+              </div>
+            )}
+            {showDetailDrawer && selectedNode && (
+              <TestCaseDetailDrawer
+                selection={selectedNode.meta}
+                points={suite.points}
+                caseById={caseById}
+                pointById={pointById}
+                caseCountByPoint={caseCountByPoint}
+                editing={drawerEditing}
+                onEditingChange={setDrawerEditing}
+                onClose={() => {
+                  setDrawerEditing(false);
+                  setSelectedNode(null);
+                }}
+                onSaveCase={handleSaveCaseFromDrawer}
+                onSavePoint={handleSavePointFromDrawer}
+                onAddCaseUnderPoint={(pid) =>
+                  handleAddCase({ pointId: pid, openDrawerEditor: true })
+                }
+                onDuplicateCase={handleDuplicateCase}
+                onDeleteCase={handleDeleteCase}
+                onDeletePoint={handleDeletePoint}
+              />
+            )}
+          </div>
         </div>
       </div>
     </div>

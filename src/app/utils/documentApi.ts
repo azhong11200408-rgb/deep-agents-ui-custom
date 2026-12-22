@@ -2,6 +2,9 @@ import type {
   ActiveDocument,
   GeneratedTestCase,
   GeneratedTestPoint,
+  RunLogDetail,
+  RunLogEntry,
+  RunLogSummary,
   SkillDetail,
   SkillSummary,
   SuiteAuditSummary,
@@ -257,4 +260,72 @@ export async function fetchSkillDetail(
     throw new Error(await errorMessage(response));
   }
   return (await response.json()) as SkillDetail;
+}
+
+/* ---------- 运行与服务端诊断日志 ---------- */
+
+export async function fetchRunLogs(
+  deploymentUrl: string,
+  options?: { status?: string; limit?: number }
+): Promise<RunLogSummary[]> {
+  const params = new URLSearchParams();
+  if (options?.status) params.set("status", options.status);
+  if (options?.limit) params.set("limit", String(options.limit));
+  const qs = params.toString();
+  const response = await fetch(
+    `${apiBase(deploymentUrl)}/logs/runs${qs ? `?${qs}` : ""}`,
+    { cache: "no-store" }
+  );
+  if (!response.ok) {
+    throw new Error(await errorMessage(response));
+  }
+  const data = (await response.json()) as { runs?: RunLogSummary[] };
+  return Array.isArray(data.runs) ? data.runs : [];
+}
+
+export async function fetchRunLogDetail(
+  deploymentUrl: string,
+  runId: string,
+  options?: { level?: string; query?: string }
+): Promise<RunLogDetail> {
+  const params = new URLSearchParams();
+  if (options?.level) params.set("level", options.level);
+  if (options?.query) params.set("q", options.query);
+  const qs = params.toString();
+  const response = await fetch(
+    `${apiBase(deploymentUrl)}/logs/runs/${encodeURIComponent(runId)}${qs ? `?${qs}` : ""}`,
+    { cache: "no-store" }
+  );
+  if (!response.ok) {
+    throw new Error(await errorMessage(response));
+  }
+  return (await response.json()) as RunLogDetail;
+}
+
+export function runLogDownloadUrl(deploymentUrl: string, runId: string): string {
+  return `${apiBase(deploymentUrl)}/logs/runs/${encodeURIComponent(runId)}?download=1`;
+}
+
+export async function fetchServerLogs(
+  deploymentUrl: string,
+  options?: { level?: string; query?: string; limit?: number }
+): Promise<RunLogEntry[]> {
+  const params = new URLSearchParams();
+  if (options?.level) params.set("level", options.level);
+  if (options?.query) params.set("q", options.query);
+  if (options?.limit) params.set("limit", String(options.limit));
+  const qs = params.toString();
+  const response = await fetch(
+    `${apiBase(deploymentUrl)}/logs/server${qs ? `?${qs}` : ""}`,
+    { cache: "no-store" }
+  );
+  if (!response.ok) {
+    throw new Error(await errorMessage(response));
+  }
+  const data = (await response.json()) as { entries?: RunLogEntry[] };
+  return Array.isArray(data.entries) ? data.entries : [];
+}
+
+export function serverLogDownloadUrl(deploymentUrl: string): string {
+  return `${apiBase(deploymentUrl)}/logs/server?download=1`;
 }

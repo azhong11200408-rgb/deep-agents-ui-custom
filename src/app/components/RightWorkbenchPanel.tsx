@@ -54,6 +54,7 @@ import {
   TestCaseResultCard,
   type SuiteViewMode,
 } from "@/app/components/TestCaseResultCard";
+import { RunLogsPanel } from "@/app/components/RunLogsPanel";
 import type { AgentMeta } from "@/lib/agents";
 
 export type WorkbenchTab =
@@ -63,7 +64,8 @@ export type WorkbenchTab =
   | "sources"
   | "pages"
   | "audit"
-  | "files";
+  | "files"
+  | "logs";
 
 interface RightWorkbenchPanelProps {
   agent: AgentMeta;
@@ -71,6 +73,8 @@ interface RightWorkbenchPanelProps {
   onTabChange: (tab: WorkbenchTab) => void;
   onClose: () => void;
   selectedToolCallId?: string | null;
+  selectedLogRunId?: string | null;
+  isTaskRunning?: boolean;
   suiteViewMode?: SuiteViewMode;
   onSuiteViewModeChange?: (mode: SuiteViewMode) => void;
   /** PRD 清洗「一键送去生成测试用例」：父组件负责切换智能体、新会话并预挂载文档 */
@@ -1305,6 +1309,8 @@ export function RightWorkbenchPanel({
   onTabChange,
   onClose,
   selectedToolCallId,
+  selectedLogRunId,
+  isTaskRunning,
   suiteViewMode,
   onSuiteViewModeChange,
   onPromotePrdToDocument,
@@ -1399,6 +1405,19 @@ export function RightWorkbenchPanel({
   const suiteCount = selectedCall?.artifact?.case_count;
   const editDisabled = isLoading || interrupt !== undefined;
 
+  const failedToolCount = useMemo(
+    () =>
+      allToolCalls.filter(
+        (call) =>
+          call.status === "error" ||
+          (typeof call.result === "string" &&
+            /^(生成失败|补漏失败|文档问答失败|PRD 清洗失败|PRD 拆分失败)/.test(
+              call.result.trim()
+            ))
+      ).length,
+    [allToolCalls]
+  );
+
   const tabBadge = (tabId: string): number | undefined => {
     if (tabId === "suite") {
       return typeof suiteCount === "number" ? suiteCount : undefined;
@@ -1409,6 +1428,9 @@ export function RightWorkbenchPanel({
         return latestCleanCall.prdArtifact.item_count || undefined;
       }
       return prdSaveCalls.length || undefined;
+    }
+    if (tabId === "logs") {
+      return failedToolCount > 0 ? failedToolCount : undefined;
     }
     return undefined;
   };
@@ -1439,6 +1461,7 @@ export function RightWorkbenchPanel({
             viewMode={suiteViewMode}
             onViewModeChange={onSuiteViewModeChange}
             onQuickAction={onSuiteQuickAction}
+            onViewLogs={() => onTabChange("logs")}
             className="h-full"
           />
         ) : (
@@ -1497,6 +1520,18 @@ export function RightWorkbenchPanel({
             onPromoteToDocument={onPromotePrdToDocument}
           />
         );
+      case "logs":
+        return (
+          <RunLogsPanel
+            preferredRunId={
+              selectedLogRunId ??
+              selectedCall?.id ??
+              latestCleanCall?.id ??
+              null
+            }
+            isTaskRunning={Boolean(isTaskRunning || isLoading)}
+          />
+        );
       case "files":
       default:
         return Object.keys(files).length > 0 ? (
@@ -1518,7 +1553,7 @@ export function RightWorkbenchPanel({
     }
   };
 
-  const scrollable = activeTab !== "suite";
+  const scrollable = activeTab !== "suite" && activeTab !== "logs";
 
   return (
     <aside className="flex h-full min-h-0 flex-col bg-[hsl(var(--sidebar))]">
@@ -1540,7 +1575,14 @@ export function RightWorkbenchPanel({
               >
                 {tab.label}
                 {typeof badge === "number" && (
-                  <span className="rounded-full bg-muted px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-muted-foreground">
+                  <span
+                    className={cn(
+                      "rounded-full px-1.5 py-0.5 text-[10px] font-medium tabular-nums",
+                      tab.id === "logs"
+                        ? "bg-destructive/15 text-destructive"
+                        : "bg-muted text-muted-foreground"
+                    )}
+                  >
                     {badge}
                   </span>
                 )}

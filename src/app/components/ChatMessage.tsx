@@ -89,6 +89,7 @@ interface ChatMessageProps {
   graphId?: string;
   hasAnswerStarted?: boolean;
   onOpenSuite?: (toolCallId: string, mode?: SuiteViewMode) => void;
+  onOpenLogs?: (runId?: string) => void;
   /** 交付物卡片由对话轮次统一渲染时，隐藏工具框内就地渲染的卡片 */
   hideSuiteSummary?: boolean;
   /** 轮次首条 AI 消息顶部显示「ZL 图标 + 智能体名称」 */
@@ -109,6 +110,7 @@ export const ChatMessage = React.memo<ChatMessageProps>(
     graphId,
     hasAnswerStarted = false,
     onOpenSuite,
+    onOpenLogs,
     hideSuiteSummary = false,
     showAgentHeader = false,
     agentName,
@@ -261,6 +263,7 @@ export const ChatMessage = React.memo<ChatMessageProps>(
           isLoading={isLoading}
           hasAnswerStarted={hasAnswerStarted}
           onOpenSuite={onOpenSuite}
+          onOpenLogs={onOpenLogs}
           hideSuiteSummary={hideSuiteSummary}
         />
       );

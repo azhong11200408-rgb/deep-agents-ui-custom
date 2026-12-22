@@ -64,6 +64,7 @@ const AGENT_AGENT: AgentMeta = {
   tabs: [
     { id: "distribution", label: "任务分布" },
     { id: "suite", label: "结果套件" },
+    { id: "logs", label: "运行日志" },
   ],
 };
 
@@ -98,6 +99,7 @@ const RESEARCH_AGENT: AgentMeta = {
   tabs: [
     { id: "progress", label: "研究进度" },
     { id: "sources", label: "来源与报告" },
+    { id: "logs", label: "运行日志" },
   ],
 };
 
@@ -132,6 +134,7 @@ const PRD_CLEAN_AGENT: AgentMeta = {
   tabs: [
     { id: "pages", label: "逐页进度" },
     { id: "audit", label: "清洗与疑点" },
+    { id: "logs", label: "运行日志" },
   ],
 };
 
@@ -194,6 +197,7 @@ export function getAgentMeta(id?: string | null): AgentMeta {
     tabs: [
       { id: "progress", label: "运行进度" },
       { id: "files", label: "文件" },
+      { id: "logs", label: "运行日志" },
     ],
   };
 }

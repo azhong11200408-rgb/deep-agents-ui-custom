@@ -74,6 +74,7 @@ interface ChatInterfaceProps {
   agent: AgentMeta;
   assistant: Assistant | null;
   onOpenSuite?: (toolCallId: string, mode?: SuiteViewMode) => void;
+  onOpenLogs?: (runId?: string) => void;
   /** 父组件预挂载的文档（如 PRD 清洗「一键送去生成」），消费后由父组件清空 */
   pendingDocument?: ActiveDocument | null;
   onPendingDocumentConsumed?: () => void;
@@ -206,7 +207,7 @@ function messageHasText(message: ProcessedMessage["message"]): boolean {
 }
 
 export const ChatInterface = React.memo<ChatInterfaceProps>(
-  ({ agent, assistant, onOpenSuite, pendingDocument, onPendingDocumentConsumed }) => {
+  ({ agent, assistant, onOpenSuite, onOpenLogs, pendingDocument, onPendingDocumentConsumed }) => {
     const textareaRef = useRef<HTMLTextAreaElement | null>(null);
     const AgentIcon = agent.icon;
 
@@ -868,6 +869,7 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
                         onResumeInterrupt={resumeInterrupt}
                         graphId={assistant?.graph_id}
                         onOpenSuite={onOpenSuite}
+                        onOpenLogs={onOpenLogs}
                       />
                     );
                   }
@@ -925,6 +927,7 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
                               graphId={assistant?.graph_id}
                               hasAnswerStarted={hasAnswerStarted}
                               onOpenSuite={onOpenSuite}
+                              onOpenLogs={onOpenLogs}
                               hideSuiteSummary
                               showAgentHeader={index === 0}
                               agentName={agent.name}

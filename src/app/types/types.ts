@@ -351,3 +351,50 @@ export interface ToolApprovalInterruptData {
   action_requests: ActionRequest[];
   review_configs?: ReviewConfig[];
 }
+
+export interface RunLogErrorInfo {
+  type: string;
+  code?: string;
+  status_code?: number;
+  message: string;
+  traceback?: string;
+}
+
+export interface RunLogEntry {
+  ts: string;
+  run_id?: string;
+  level: "INFO" | "WARN" | "ERROR" | string;
+  stage?: string;
+  span?: string;
+  logger?: string;
+  event: string;
+  message: string;
+  duration_ms?: number;
+  attributes?: Record<string, unknown>;
+  error?: RunLogErrorInfo;
+}
+
+export interface RunLogSummary {
+  run_id: string;
+  tool: string;
+  title: string;
+  status: "running" | "completed" | "error" | string;
+  started_at?: string;
+  updated_at?: string;
+  finished_at?: string | null;
+  elapsed_ms?: number;
+  stage?: string;
+  failed_stage?: string | null;
+  error_code?: string | null;
+  error_summary?: string | null;
+  warn_count?: number;
+  error_count?: number;
+  entry_count?: number;
+  checkpoint_progress?: string | null;
+}
+
+export interface RunLogDetail {
+  summary: RunLogSummary;
+  total: number;
+  entries: RunLogEntry[];
+}

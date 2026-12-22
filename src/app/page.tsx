@@ -89,6 +89,7 @@ function WorkspaceShell({
   const [selectedToolCallId, setSelectedToolCallId] = useState<string | null>(
     null
   );
+  const [selectedLogRunId, setSelectedLogRunId] = useState<string | null>(null);
   const dismissedRoundRef = useRef<string | null>(null);
   const [suiteViewMode, setSuiteViewMode] =
     useState<SuiteViewMode>("list");
@@ -165,6 +166,7 @@ function WorkspaceShell({
 
   useEffect(() => {
     setSelectedToolCallId(null);
+    setSelectedLogRunId(null);
     setSuiteViewMode("list");
   }, [threadId]);
 
@@ -291,6 +293,14 @@ function WorkspaceShell({
     },
     []
   );
+
+  const handleOpenLogs = useCallback((runId?: string) => {
+    if (runId) {
+      setSelectedLogRunId(runId);
+    }
+    setActiveTab("logs");
+    setWorkbenchOpen(true);
+  }, []);
 
   const isTaskRunning = useMemo(() => {
     if (isLoading) return true;
@@ -425,6 +435,7 @@ function WorkspaceShell({
                 agent={activeAgent}
                 assistant={assistant}
                 onOpenSuite={handleOpenSuite}
+                onOpenLogs={handleOpenLogs}
                 pendingDocument={pendingDocument}
                 onPendingDocumentConsumed={() => setPendingDocument(null)}
               />
@@ -447,6 +458,8 @@ function WorkspaceShell({
                     onTabChange={setActiveTab}
                     onClose={handleCloseWorkbench}
                     selectedToolCallId={selectedToolCallId}
+                    selectedLogRunId={selectedLogRunId}
+                    isTaskRunning={isTaskRunning}
                     suiteViewMode={suiteViewMode}
                     onSuiteViewModeChange={setSuiteViewMode}
                     onPromotePrdToDocument={(document) =>

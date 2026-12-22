@@ -158,13 +158,15 @@ function ProgressLine({
   progress,
   result,
   status,
+  onViewLogs,
 }: {
   progress?: TestCaseProgress;
   result?: string;
   status: ToolCall["status"];
+  onViewLogs?: () => void;
 }) {
   const errorText =
-    result && /^(生成失败|文档问答失败)/.test(result.trim())
+    result && /^(生成失败|补漏失败|文档问答失败)/.test(result.trim())
       ? result
       : undefined;
 
@@ -179,6 +181,7 @@ function ProgressLine({
       cached={Boolean(progress?.cached)}
       elapsedSeconds={progress?.elapsed_seconds}
       errorText={errorText}
+      onViewLogs={onViewLogs}
       hint={
         progress?.stage === "parsing"
           ? "首次解析要做版面和 OCR 识别，同一份文件再次生成会复用缓存。"
@@ -197,6 +200,7 @@ export function TestCaseResultCard({
   viewMode: externalViewMode,
   onViewModeChange,
   onQuickAction,
+  onViewLogs,
 }: {
   artifact?: TestCaseSuiteArtifact;
   progress?: TestCaseProgress;
@@ -208,6 +212,8 @@ export function TestCaseResultCard({
   onViewModeChange?: (mode: SuiteViewMode) => void;
   /** 「深度评审 / 测试报告」快捷指令：当前会话直接发送并自动 Pin 对应技能 */
   onQuickAction?: (kind: "review" | "report") => void;
+  /** 点击查看右侧工作台「运行日志」 */
+  onViewLogs?: () => void;
 }) {
   const { deploymentUrl, isLoading, interrupt } = useChatContext();
   const [suite, setSuite] = useState<TestSuite | null>(() =>
@@ -489,6 +495,7 @@ export function TestCaseResultCard({
           progress={progress}
           result={result}
           status={status}
+          onViewLogs={onViewLogs}
         />
       </div>
     );
